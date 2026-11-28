@@ -1,0 +1,183 @@
+import XCTest
+@testable import Nextroom
+
+final class WireTests: XCTestCase {
+    func testRoundTrip() throws {
+        let frame = Frame.msg(id: UUID(), dest: "flat", session: "s1", body: "Meet you there")
+        let data = try Wire.encode(frame)
+        let length = try XCTUnwrap(Wire.bodyLength(header: data.prefix(Wire.headerSize)))
+        XCTAssertEqual(length, data.count - Wire.headerSize)
+        XCTAssertEqual(try Wire.decode(data.dropFirst(Wire.headerSize)), frame)
+    }
+
+    func testRejectsOversizeAndUnknownVersion() {
+        XCTAssertNil(Wire.bodyLength(header: Data([1, 0, 0, 0x40, 0x01]))) // 16 KiB + 1
+        XCTAssertNil(Wire.bodyLength(header: Data([2, 0, 0, 0, 5])))
+        XCTAssertThrowsError(try Wire.encode(.msg(id: UUID(), dest: "flat", session: "s", body: String(repeating: "x", count: 17_000))))
+    }
+
+    func testDeliveryStatus() {
+        var m = ChatMessage(id: UUID(), conv: .flat, senderID: "me", senderName: "Amal", senderColor: 0, body: "hi", outgoing: true)
+        m.recipients = ["a": "1", "b": "2", "c": "3"]
+        XCTAssertEqual(m.statusText, "Sending…")
+        m.settled = true
+        XCTAssertEqual(m.statusText, "Unconfirmed")
+        m.acked = ["a", "b"]
+        XCTAssertEqual(m.statusText, "Delivered to 2 of 3")
+        m.acked.insert("c")
+        XCTAssertEqual(m.statusText, "Delivered to 3")
+    }
+
+    func testSelfSignedCertificateCarriesItsKey() throws {
+        let attrs: [String: Any] = [kSecAttrKeyType as String: kSecAttrKeyTypeECSECPrimeRandom, kSecAttrKeySizeInBits as String: 256]
+        let key = try XCTUnwrap(SecKeyCreateRandomKey(attrs as CFDictionary, nil))
+        let cert = try DeviceIdentity.certificate(commonName: "Nextroom test", privateKey: key)
+        XCTAssertEqual(SecCertificateCopySubjectSummary(cert) as String?, "Nextroom test")
+        let pub = try XCTUnwrap(SecKeyCopyPublicKey(key))
+        XCTAssertEqual(SecCertificateCopyKey(cert).flatMap { SecKeyCopyExternalRepresentation($0, nil) } as Data?,
+                       SecKeyCopyExternalRepresentation(pub, nil) as Data?)
+        XCTAssertEqual(DeviceIdentity.keyHash(cert)?.count, 64)
+    }
+
+    func testTopLevelDropsDescendantsAndDuplicates() {
+        let urls = ["/v/Shoot", "/v/Shoot/A001.mov", "/v/Shoot", "/v/Shoot2", "/v/notes.txt"].map { URL(fileURLWithPath: $0) }
+        XCTAssertEqual(Inventory.topLevel(urls).map(\.path), ["/v/Shoot", "/v/Shoot2", "/v/notes.txt"])
+    }
+
+    func testSummarizeCountsHiddenEmptyAndSkipsSymlinks() throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        let fm = FileManager.default
+        try fm.createDirectory(at: root.appending(path: "Empty"), withIntermediateDirectories: true)
+        try Data(count: 100).write(to: root.appending(path: ".hidden"))
+        try Data(count: 50).write(to: root.appending(path: "clip.mov"))
+        try fm.createSymbolicLink(at: root.appending(path: "outside"), withDestinationURL: URL(fileURLWithPath: "/usr"))
+        defer { try? fm.removeItem(at: root) }
+        let summary = Inventory.summarize([root])
+        XCTAssertEqual(summary.bytes, 150)
+        XCTAssertEqual(summary.entries, 5) // root, Empty, .hidden, clip.mov, outside
+        XCTAssertEqual(summary.unreadable, 0)
+    }
+
+    func testOfferFrameFitsControlCap() throws {
+        let names = (0..<Wire.maxOfferNames).map { _ in String(repeating: "é", count: 255) }
+        XCTAssertNoThrow(try Wire.encode(.offer(id: UUID(), names: names, itemCount: 5000, totalBytes: 64_000_000_000)))
+    }
+
+    func testUnsafePathsRejected() {
+        for bad in ["", "/etc/passwd", "a/../../x", "a//b", "./a", "a/..", "a\0b"] {
+            XCTAssertFalse(Manifest.isSafeRelative(bad), bad)
+        }
+        XCTAssertTrue(Manifest.isSafeRelative("Day 03/.notes/Clip ✨.mov"))
+    }
+
+    func testManifestKeepsTreeAndSkipsExternalLinks() throws {
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.appending(path: UUID().uuidString).appending(path: "Shoot")
+        try fm.createDirectory(at: root.appending(path: "Empty"), withIntermediateDirectories: true)
+        try fm.createDirectory(at: root.appending(path: "Lib.fcpbundle"), withIntermediateDirectories: true)
+        try Data(count: 10).write(to: root.appending(path: "Lib.fcpbundle/db"))
+        try Data(count: 3).write(to: root.appending(path: ".hidden"))
+        try Data(count: 1).write(to: root.appending(path: "run.sh"))
+        chmod(root.appending(path: "run.sh").path, 0o755)
+        try fm.createSymbolicLink(atPath: root.appending(path: "inside").path, withDestinationPath: "Lib.fcpbundle/db")
+        try fm.createSymbolicLink(atPath: root.appending(path: "escape").path, withDestinationPath: "../../etc")
+        try fm.createSymbolicLink(atPath: root.appending(path: "absolute").path, withDestinationPath: "/usr")
+        defer { try? fm.removeItem(at: root.deletingLastPathComponent()) }
+
+        let (entries, sources, skipped) = Manifest.build([root])
+        let byPath = Dictionary(uniqueKeysWithValues: entries.map { ($0.p, $0) })
+        XCTAssertEqual(entries.count, sources.count)
+        XCTAssertEqual(skipped, 2)
+        XCTAssertEqual(byPath["Shoot"]?.k, .directory)
+        XCTAssertEqual(byPath["Shoot/Empty"]?.k, .directory)
+        XCTAssertEqual(byPath["Shoot/Lib.fcpbundle/db"]?.s, 10)
+        XCTAssertEqual(byPath["Shoot/.hidden"]?.s, 3)
+        XCTAssertEqual(byPath["Shoot/inside"]?.t, "Lib.fcpbundle/db")
+        XCTAssertNil(byPath["Shoot/escape"])
+        XCTAssertEqual(byPath["Shoot/run.sh"]?.x, 0o755) // executables stay executable
+        let old = try JSONDecoder().decode(ManifestEntry.self, from: Data(#"{"p":"a","k":"f","s":1,"m":0}"#.utf8))
+        XCTAssertNil(old.x) // manifests from older senders still decode
+        XCTAssertTrue(entries.allSatisfy { Manifest.isSafeRelative($0.p) })
+    }
+
+    func testFreeNameKeepsExistingItems() throws {
+        let dir = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        XCTAssertEqual(TransferReceiver.freeURL(in: dir, name: "a.mov").lastPathComponent, "a.mov")
+        try Data().write(to: dir.appending(path: "a.mov"))
+        try Data().write(to: dir.appending(path: "a 2.mov"))
+        XCTAssertEqual(TransferReceiver.freeURL(in: dir, name: "a.mov").lastPathComponent, "a 3.mov")
+    }
+
+    func testBinaryFieldsRoundTrip() {
+        var d = Data(); d.put(UInt32(7)); d.put(UInt64(1) << 40); d.append(Data([9]))
+        let sliced = d.slice(from: 0)!
+        XCTAssertEqual(sliced.get(UInt32.self, at: 0), 7)
+        XCTAssertEqual(sliced.get(UInt64.self, at: 4), 1 << 40)
+        XCTAssertEqual(sliced.slice(from: 12), Data([9]))
+        XCTAssertNil(sliced.get(UInt64.self, at: 8))
+    }
+
+    func testJournalRoundTripAndDelete() {
+        let store = JournalStore(installID: "test-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: store.directory.deletingLastPathComponent()) }
+        var journal = JobJournal(id: UUID(), role: .receive, peerID: "p", peerName: "Mira", names: ["Shoot"],
+                                 itemCount: 1, totalBytes: 100)
+        journal.cursor = 3; journal.offset = 8 << 20
+        store.save(journal)
+        store.saveManifest(journal.id, [ManifestEntry(p: "Shoot", k: .directory, s: 0, m: 0, t: nil)])
+        XCTAssertEqual(store.all(), [journal])
+        XCTAssertEqual(store.manifest(journal.id)?.count, 1)
+        store.delete(journal.id)
+        XCTAssertTrue(store.all().isEmpty)
+        XCTAssertNil(store.manifest(journal.id))
+    }
+
+    func testDiskFullDetection() {
+        let posix = NSError(domain: NSPOSIXErrorDomain, code: Int(ENOSPC))
+        XCTAssertTrue(TransferReceiver.isDiskFull(NSError(domain: NSCocoaErrorDomain, code: 1, userInfo: [NSUnderlyingErrorKey: posix])))
+        XCTAssertTrue(TransferReceiver.isDiskFull(CocoaError(.fileWriteOutOfSpace)))
+        XCTAssertFalse(TransferReceiver.isDiskFull(CocoaError(.fileWriteNoPermission)))
+    }
+
+    func testProfileRules() {
+        XCTAssertFalse(Profile.isValid("   "))
+        XCTAssertTrue(Profile.isValid(String(repeating: "a", count: 32)))
+        XCTAssertFalse(Profile.isValid(String(repeating: "a", count: 33)))
+        XCTAssertEqual(Profile.initials("mira lopez"), "ML")
+        XCTAssertEqual(Conv(key: Conv.direct("x").key), .direct("x"))
+    }
+
+    func testReorderRestoresSequenceAcrossLanes() {
+        func payload(_ n: UInt64, _ body: String) -> Data {
+            let frame = TransferWire.sequenced(n, .data, Data(body.utf8))
+            XCTAssertEqual(frame.first, TKind.seq.rawValue)
+            XCTAssertEqual(frame.get(UInt32.self, at: 1), UInt32(frame.count - 5))
+            return frame.dropFirst(5)
+        }
+        var r = Reorder()
+        XCTAssertTrue(r.insert(payload(2, "c")))
+        XCTAssertTrue(r.insert(payload(1, "b")))
+        XCTAssertNil(r.pop()) // 0 hasn't arrived
+        XCTAssertTrue(r.insert(payload(0, "a")))
+        XCTAssertFalse(r.insert(payload(1, "b"))) // duplicate
+        var out = ""
+        while let (kind, body) = r.pop() { XCTAssertEqual(kind, .data); out += String(decoding: body, as: UTF8.self) }
+        XCTAssertEqual(out, "abc")
+        XCTAssertFalse(r.insert(payload(0, "a"))) // already handled
+        XCTAssertFalse(r.insert(Data([0, 1])))     // damaged
+    }
+
+    func testPackOnlyWhenItShrinks() {
+        let text = Data(String(repeating: "Nextroom project file ", count: 50_000).utf8.prefix(TransferWire.ioSize))
+        let packed = try! XCTUnwrap(TransferWire.pack(text))
+        XCTAssertLessThan(packed.count, text.count / 2)
+        XCTAssertEqual(TransferWire.unpack(packed, rawLength: text.count), text)
+        XCTAssertNil(TransferWire.unpack(packed, rawLength: text.count - 1))
+        var noise = Data(count: 1 << 20)
+        noise.withUnsafeMutableBytes { _ = SecRandomCopyBytes(kSecRandomDefault, $0.count, $0.baseAddress!) }
+        XCTAssertNil(TransferWire.pack(noise))
+        XCTAssertNil(TransferWire.pack(Data(count: 10)))
+    }
+}

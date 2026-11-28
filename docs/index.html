@@ -1,0 +1,191 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Nextroom</title>
+<meta name="description" content="Chat and send big files to the Macs around you, over your own network. No account, no server, no internet. Built by Amal Manoj.">
+<link rel="icon" href="icon.png">
+<meta property="og:title" content="Nextroom">
+<meta property="og:description" content="Chat and send big files to the Macs around you, over your own network.">
+<meta property="og:image" content="icon.png">
+<style>
+  :root {
+    --bg: #f6f5f2; --surface: #ffffff; --text: #1c1b1f; --muted: #5d5b66; --line: #e3e1dc;
+    --accent: #5b4bdb; --accent-text: #ffffff; --bubble-in: #ecebf3; --bubble-out: #5b4bdb; --ok: #2f8f5b;
+    color-scheme: light;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) {
+      --bg: #121216; --surface: #1b1b21; --text: #f1f0f5; --muted: #a3a1ad; --line: #2c2c35;
+      --accent: #8d80ff; --accent-text: #0f0e17; --bubble-in: #2a2a33; --bubble-out: #6f62ee; --ok: #5cc48a;
+      color-scheme: dark;
+    }
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; background: var(--bg); color: var(--text);
+    font: 17px/1.55 -apple-system, BlinkMacSystemFont, "SF Pro Text", "Helvetica Neue", Arial, sans-serif;
+  }
+  a { color: var(--accent); }
+  .wrap { max-width: 1040px; margin: 0 auto; padding: 0 20px; }
+  header.top { display: flex; align-items: center; justify-content: space-between; padding: 20px 0; }
+  .brand { display: flex; align-items: center; gap: 10px; font-weight: 650; text-decoration: none; color: var(--text); }
+  .brand img { width: 32px; height: 32px; }
+  nav a { margin-left: 20px; color: var(--muted); text-decoration: none; font-size: 15px; }
+  nav a:hover { color: var(--text); }
+
+  .hero { display: grid; grid-template-columns: 1.05fr 1fr; gap: 48px; align-items: center; padding: 48px 0 72px; }
+  h1 { font-size: clamp(38px, 6vw, 60px); line-height: 1.04; letter-spacing: -0.02em; margin: 0 0 18px; }
+  .lede { font-size: 20px; color: var(--muted); margin: 0 0 28px; max-width: 32em; }
+  .cta { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; }
+  .btn { display: inline-block; padding: 12px 22px; border-radius: 12px; font-weight: 600; text-decoration: none; }
+  .btn.primary { background: var(--accent); color: var(--accent-text); }
+  .btn.ghost { border: 1px solid var(--line); color: var(--text); background: var(--surface); }
+  .small { font-size: 14px; color: var(--muted); margin-top: 14px; }
+
+  /* Drawn window, so the page needs no screenshots */
+  .window { background: var(--surface); border: 1px solid var(--line); border-radius: 14px; overflow: hidden;
+            box-shadow: 0 24px 60px rgba(0,0,0,.12); }
+  .titlebar { display: flex; gap: 7px; padding: 12px 14px; border-bottom: 1px solid var(--line); align-items: center; }
+  .dot { width: 11px; height: 11px; border-radius: 50%; background: var(--line); }
+  .titlebar span { margin-left: 10px; font-size: 13px; color: var(--muted); }
+  .chat { display: grid; grid-template-columns: 130px 1fr; min-height: 300px; }
+  .side { border-right: 1px solid var(--line); padding: 12px 10px; font-size: 13px; }
+  .side .row { display: flex; align-items: center; gap: 8px; padding: 6px 8px; border-radius: 8px; }
+  .side .row.on { background: var(--bubble-in); }
+  .av { width: 20px; height: 20px; border-radius: 50%; display: grid; place-items: center; font-size: 11px; color: #fff; font-weight: 700; }
+  .label { font-size: 11px; color: var(--muted); margin: 12px 8px 4px; text-transform: uppercase; letter-spacing: .04em; }
+  .msgs { padding: 16px; display: flex; flex-direction: column; gap: 10px; font-size: 14px; }
+  .b { max-width: 78%; padding: 8px 12px; border-radius: 14px; }
+  .b.in { background: var(--bubble-in); align-self: flex-start; }
+  .b.out { background: var(--bubble-out); color: #fff; align-self: flex-end; }
+  .card { align-self: flex-end; width: 78%; border: 1px solid var(--line); border-radius: 12px; padding: 10px 12px; background: var(--surface); }
+  .card b { display: block; font-size: 13px; }
+  .card small { color: var(--muted); }
+  .bar { height: 6px; border-radius: 3px; background: var(--line); margin-top: 8px; overflow: hidden; }
+  .bar i { display: block; height: 100%; width: 72%; background: var(--accent); border-radius: 3px; }
+
+  section { padding: 56px 0; border-top: 1px solid var(--line); }
+  h2 { font-size: 30px; letter-spacing: -0.01em; margin: 0 0 26px; }
+  .grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 18px; }
+  .feature { background: var(--surface); border: 1px solid var(--line); border-radius: 14px; padding: 20px; }
+  .feature h3 { margin: 0 0 6px; font-size: 18px; }
+  .feature p { margin: 0; color: var(--muted); font-size: 15px; }
+  ol.steps { padding-left: 22px; margin: 0; }
+  ol.steps li { margin-bottom: 10px; }
+  pre { background: var(--surface); border: 1px solid var(--line); border-radius: 12px; padding: 14px 16px; overflow-x: auto; font-size: 14px; }
+  code { font-family: ui-monospace, "SF Mono", Menlo, monospace; }
+  .two { display: grid; grid-template-columns: 1fr 1fr; gap: 40px; }
+  footer { padding: 36px 0 56px; color: var(--muted); font-size: 14px; border-top: 1px solid var(--line); }
+
+  @media (max-width: 820px) {
+    .hero, .two { grid-template-columns: 1fr; gap: 32px; }
+    .grid { grid-template-columns: 1fr; }
+    nav a { margin-left: 14px; }
+  }
+  @media (max-width: 420px) { .chat { grid-template-columns: 1fr; } .side { display: none; } nav a:not(:last-child) { display: none; } }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header class="top">
+    <a class="brand" href="./"><img src="icon.png" alt="">Nextroom</a>
+    <nav>
+      <a href="#features">Features</a>
+      <a href="#install">Install</a>
+      <a href="https://github.com/thesouthwindin/nextroom">GitHub</a>
+    </nav>
+  </header>
+
+  <div class="hero">
+    <div>
+      <h1>Talk to the next room.<br>Send it anything.</h1>
+      <p class="lede">Nextroom is a free Mac app for chatting with the people around you and handing them files
+        and whole project folders, straight over your own Wi-Fi or Ethernet. No account, no server, no internet.</p>
+      <div class="cta">
+        <a class="btn primary" href="https://github.com/thesouthwindin/nextroom/releases/latest">Download for Mac</a>
+        <a class="btn ghost" href="https://github.com/thesouthwindin/nextroom">View the source</a>
+      </div>
+      <p class="small">macOS 26 or later · Free to use and build · Built by Amal Manoj</p>
+    </div>
+
+    <div class="window" role="img" aria-label="Illustration of the Nextroom window: a chat with a folder being sent">
+      <div class="titlebar"><i class="dot"></i><i class="dot"></i><i class="dot"></i><span>Sam · Direct message</span></div>
+      <div class="chat">
+        <div class="side">
+          <div class="row"><span class="av" style="background:#7a6ff0">E</span>Everyone</div>
+          <div class="label">Nearby</div>
+          <div class="row on"><span class="av" style="background:#d9822b">S</span>Sam</div>
+          <div class="row"><span class="av" style="background:#2f9e8f">R</span>Riya</div>
+        </div>
+        <div class="msgs">
+          <div class="b in">Can you send me the edit project?</div>
+          <div class="b out">On its way, whole folder with the media</div>
+          <div class="card"><b>Episode 4 · Edit</b><small>1,284 items · 46.2 GB</small><div class="bar"><i></i></div></div>
+          <div class="b in">Thanks! Already halfway here</div>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<section id="features">
+  <div class="wrap">
+    <h2>Made for people who share a space</h2>
+    <div class="grid">
+      <div class="feature"><h3>Finds everyone</h3><p>Open it and the Macs on your network appear. Nothing to set up, nobody to invite.</p></div>
+      <div class="feature"><h3>Room chat and DMs</h3><p>Talk to the whole room or one person, with receipts like “Delivered to 2 of 3”. Messages are never saved.</p></div>
+      <div class="feature"><h3>Any size, any folder</h3><p>Drop files or entire projects on a person, a chat or the menu bar, or use Share with Nextroom in Finder.</p></div>
+      <div class="feature"><h3>Arrives exactly as sent</h3><p>Folders, tags, extended attributes, permissions and internal links. Checked with SHA-256 every 8 MiB.</p></div>
+      <div class="feature"><h3>Pause, resume, relax</h3><p>Transfers pick up where they stopped, even after a restart, and appear in Downloads only when complete.</p></div>
+      <div class="feature"><h3>As fast as your network</h3><p>Parallel connections, compression for data that shrinks, and a direct Mac-to-Mac Wi-Fi link when it’s quicker.</p></div>
+    </div>
+  </div>
+</section>
+
+<section>
+  <div class="wrap two">
+    <div>
+      <h2>Private by design</h2>
+      <p>Everything stays on your local network. There is no Nextroom server, no cloud and no analytics.</p>
+      <p>Every connection is mutual TLS 1.3. Each Mac has its own key, the first meeting pins it, and
+        you’re warned if it ever changes. Chat history only ever lives in memory.</p>
+    </div>
+    <div>
+      <h2>Open to everyone</h2>
+      <p>The full source is on GitHub. Use it, build it, change it and share it for free, at home or at work.
+        The one rule: don’t sell it. Nextroom is MIT-licensed with the Commons Clause.</p>
+      <p><a href="https://github.com/thesouthwindin/nextroom/blob/main/LICENSE">Read the license</a></p>
+    </div>
+  </div>
+</section>
+
+<section id="install">
+  <div class="wrap two">
+    <div>
+      <h2>Install</h2>
+      <ol class="steps">
+        <li>Download the zip from the <a href="https://github.com/thesouthwindin/nextroom/releases/latest">latest release</a> and unzip it.</li>
+        <li>Move <b>Nextroom</b> to Applications and open it.</li>
+        <li>Nextroom isn’t notarized by Apple, so the first time macOS blocks it. Go to <b>System Settings › Privacy &amp; Security</b> and click <b>Open Anyway</b>.</li>
+        <li>Allow <b>Local Network</b> access so it can find the other Macs.</li>
+      </ol>
+    </div>
+    <div>
+      <h2>Build it yourself</h2>
+      <pre><code>git clone https://github.com/thesouthwindin/nextroom.git
+cd nextroom
+./build.sh
+open build/Nextroom.app</code></pre>
+      <p class="small">Needs Xcode 26 on macOS 26. See the <a href="https://github.com/thesouthwindin/nextroom#readme">README</a> for details.</p>
+    </div>
+  </div>
+</section>
+
+<footer>
+  <div class="wrap">Nextroom · Built by Amal Manoj · Free for all, not for resale ·
+    <a href="https://github.com/thesouthwindin/nextroom/blob/main/CHANGELOG.md">Changelog</a></div>
+</footer>
+</body>
+</html>
