@@ -96,6 +96,7 @@ struct MenuBarView: View {
                 Spacer()
                 Menu {
                     SettingsLink { Text("Settings…") }
+                    Button("Check for Updates…") { Updates.check() }
                     if model.online {
                         Button("Go Offline") { model.goOffline() }
                     } else if model.profile != nil {
@@ -182,6 +183,7 @@ struct MenuBarView: View {
 
 struct SettingsView: View {
     @Environment(AppModel.self) private var model
+    @State private var autoUpdate = Updates.updater.automaticallyChecksForUpdates
 
     var body: some View {
         @Bindable var model = model
@@ -191,6 +193,11 @@ struct SettingsView: View {
             Toggle("Show mini chat for new messages", isOn: $model.miniChatOn)
             Toggle("Hide Dock icon when closed", isOn: $model.hideDockWhenClosed)
             LabeledContent("Voice mute shortcut") { ShortcutRecorder() }
+            Toggle("Check for updates automatically", isOn: $autoUpdate)
+                .onChange(of: autoUpdate) { Updates.updater.automaticallyChecksForUpdates = autoUpdate }
+            LabeledContent("Version \(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "")") {
+                Button("Check for Updates…") { Updates.check() }
+            }
             Toggle("Open at login", isOn: Binding(get: { model.loginItemStatus != .notRegistered && model.loginItemStatus != .notFound },
                                                   set: { model.setOpenAtLogin($0) }))
             if model.loginItemStatus == .requiresApproval {

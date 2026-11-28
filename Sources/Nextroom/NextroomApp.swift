@@ -22,6 +22,12 @@ struct NextroomApp: App {
         .windowResizability(.contentSize)
         .defaultLaunchBehavior(.suppressed)
 
+        .commands {
+            CommandGroup(after: .appInfo) {
+                Button("Check for Updates…") { Updates.check() }
+            }
+        }
+
         Settings {
             SettingsView().environment(model).preferredColorScheme(.dark)
         }
@@ -79,6 +85,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
             DispatchQueue.main.async { AppModel.shared.updateDockIcon() }
         }
         AppModel.shared.launch()
+        Updates.start()
+        if TestSeams.updateFeed != nil { DispatchQueue.main.asyncAfter(deadline: .now() + 2) { Updates.check() } }
         // Launched quietly into the menu bar: no window, so no Dock icon either.
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { AppModel.shared.updateDockIcon() }
     }

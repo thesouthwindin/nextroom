@@ -30,5 +30,13 @@ rm -rf "$ICONS"
 # A stable local identity keeps Keychain access across rebuilds; falls back to ad-hoc without it.
 SIGN_ID="-"
 security find-identity -p codesigning | grep -q '"Nextroom Dev"' && SIGN_ID="Nextroom Dev"
+# Sparkle (in-app updates): embed the framework and sign its helpers inside out, before the app.
+mkdir -p "$APP/Contents/Frameworks"
+ditto .build/artifacts/sparkle/Sparkle/Sparkle.xcframework/macos-arm64_x86_64/Sparkle.framework "$APP/Contents/Frameworks/Sparkle.framework"
+SPK="$APP/Contents/Frameworks/Sparkle.framework/Versions/B"
+codesign --force --sign "$SIGN_ID" "$SPK/XPCServices/Installer.xpc"
+codesign --force --sign "$SIGN_ID" --preserve-metadata=entitlements "$SPK/XPCServices/Downloader.xpc"
+codesign --force --sign "$SIGN_ID" "$SPK/Autoupdate" "$SPK/Updater.app"
+codesign --force --sign "$SIGN_ID" "$APP/Contents/Frameworks/Sparkle.framework"
 codesign --force --sign "$SIGN_ID" --entitlements Resources/Nextroom.entitlements "$APP"
 echo "Built $APP"

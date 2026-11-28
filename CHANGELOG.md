@@ -3,6 +3,16 @@
 Each release has a version (what people see, e.g. 1.2.0) and a build number that goes up by one
 with every release and is never reused. Both are in `Resources/Info.plist`; `./release.sh` sets them.
 
+## 1.2.0
+
+In-app updates.
+
+- Nextroom checks for new versions and offers to install them: one click downloads, installs and
+  relaunches (Sparkle). Updates are signed, and the app refuses any that don't match the key.
+- *Check for Updates…* in the app menu, the menu bar's ⋯ menu and Settings, where automatic
+  checks can be turned off.
+- From 1.1.0, install 1.2.0 by hand once; later versions arrive in the app.
+
 ## 1.1.0
 
 Voice.

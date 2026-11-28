@@ -43,6 +43,7 @@ Built by **Amal Manoj**. Free for everyone to use and build. Not for resale (see
 - **Fast.** Several connections at once on Ethernet and through the router, LZ4 compression for
   data that shrinks, and a direct Mac-to-Mac Wi-Fi link (the kind AirDrop uses) when that's quicker.
   A built-in speed test shows what your network can carry, in Mbps.
+- **Keeps itself up to date.** Signed in-app updates with Sparkle: one click to install and relaunch.
 - **Stays out of the way.** Lives in the menu bar when its window is closed, pops a mini chat for
   new messages, plays gentle sounds, can start at login.
 
@@ -63,6 +64,9 @@ Built by **Amal Manoj**. Free for everyone to use and build. Not for resale (see
    down and click **Open Anyway** next to the Nextroom message. You only do this once per version.
 4. Allow **Local Network** access when asked; that's how Nextroom finds the other Macs.
    For voice, allow the **Microphone** the first time you unmute.
+
+From 1.2.0 on, Nextroom updates itself: it offers new versions and installs them in one click
+(*Check for Updates…* in the menu bar's ⋯ menu or Settings).
 
 Requires **macOS 26** or later. Everyone you want to reach needs Nextroom running on the same network.
 
@@ -120,8 +124,11 @@ release with:
 ```
 
 It checks that the work is committed and that `CHANGELOG.md` has a `## 1.2.0` section, bumps the
-version and build number, runs the tests, builds, zips the app, tags `v1.2.0`, pushes, and creates
-the GitHub release with the zip attached.
+version and build number, runs the tests, builds, zips the app, signs the zip and writes the update
+feed (`docs/appcast.xml`, served by GitHub Pages), tags `v1.2.0`, pushes, and creates the GitHub
+release with the zip attached. Signing needs the EdDSA private key in the maintainer's Keychain
+(made once with Sparkle's `generate_keys`); forks must make their own key and replace
+`SUPublicEDKey` and `SUFeedURL` in `Resources/Info.plist`.
 
 ## Contributing
 

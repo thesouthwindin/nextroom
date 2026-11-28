@@ -1,6 +1,6 @@
 #!/bin/zsh
 # Publishes a new version: bumps the version and build number, tests, builds, zips,
-# commits, tags and creates a GitHub release with the app attached.
+# writes the in-app update feed (docs/appcast.xml), commits, tags and creates a GitHub release.
 #
 #   ./release.sh 1.1.0
 #
@@ -25,7 +25,9 @@ ZIP="build/Nextroom-$VERSION.zip"
 rm -f "$ZIP"
 ditto -c -k --keepParent build/Nextroom.app "$ZIP"
 
-git commit -q -m "Release $VERSION (build $BUILD)" -- $PLIST
+./appcast.sh "$VERSION" "$BUILD" "$ZIP"
+
+git commit -q -m "Release $VERSION (build $BUILD)" -- $PLIST docs/appcast.xml
 git tag -a "v$VERSION" -m "Nextroom $VERSION (build $BUILD)"
 git push -q origin HEAD "v$VERSION"
 
