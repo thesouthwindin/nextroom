@@ -3,18 +3,21 @@
   <channel>
     <title>Nextroom</title>
     <item>
-      <title>Nextroom 1.2.0</title>
-      <pubDate>Sat, 28 Nov 2026 15:21:38 +0000</pubDate>
-      <sparkle:version>3</sparkle:version>
-      <sparkle:shortVersionString>1.2.0</sparkle:shortVersionString>
+      <title>Nextroom 1.3.0</title>
+      <pubDate>Sat, 28 Nov 2026 16:58:45 +0000</pubDate>
+      <sparkle:version>4</sparkle:version>
+      <sparkle:shortVersionString>1.3.0</sparkle:shortVersionString>
       <sparkle:minimumSystemVersion>26.0</sparkle:minimumSystemVersion>
-      <description><![CDATA[<p>In-app updates.</p>
+      <description><![CDATA[<p>Smooth voice, profile photos, microphone choice.</p>
 <ul>
-<li>Nextroom checks for new versions and offers to install them: one click downloads, installs and relaunches (Sparkle). Updates are signed, and the app refuses any that don't match the key.</li>
-<li>*Check for Updates…* in the app menu, the menu bar's ⋯ menu and Settings, where automatic checks can be turned off.</li>
-<li>From 1.1.0, install 1.2.0 by hand once; later versions arrive in the app.</li>
+<li>Voice is rebuilt on WebRTC: no more echo on speakers and no more breaking up. An adaptive jitter buffer smooths Wi-Fi hiccups, lost packets are concealed or rebuilt (Opus FEC), and audio is 64 kbit/s. Echo cancellation and noise suppression run on the same audio engine as playback.</li>
+<li>Muting turns the microphone fully off.</li>
+<li>Settings › Microphone: use the system default or pick a device.</li>
+<li>Profile photos: add, change or remove one in Edit Profile; it shows in chats, the sidebar and the menu bar.</li>
+<li>Calls and photos work between Macs on 1.3.0 or later. Older versions still chat and share files.</li>
+<li>Calls are set up over the encrypted chat link with no outside servers; audio stays on your network.</li>
 </ul>]]></description>
-      <enclosure url="https://github.com/thesouthwindin/nextroom/releases/download/v1.2.0/Nextroom-1.2.0.zip" sparkle:edSignature="w5p4ejHlqbpyHbx0pdbq3t2twJWAlyhyN/lJ2F0ZzuyE/zZDl7qZuY1MU0zXzC4wqZFJmkzYo7DBG5g93uqRAg==" length="2278261" type="application/octet-stream"/>
+      <enclosure url="https://github.com/thesouthwindin/nextroom/releases/download/v1.3.0/Nextroom-1.3.0.zip" sparkle:edSignature="toHOze20gMVC9sWyZDBO0FGjYZARcJi1GzNBb7fkU086xnfQy7ItTq2ek6FnIrR/bLgFLHA7nnGcD6nZlCLDAg==" length="16024751" type="application/octet-stream"/>
     </item>
   </channel>
 </rss>
