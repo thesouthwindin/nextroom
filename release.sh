@@ -27,6 +27,7 @@ ditto -c -k --keepParent build/Nextroom.app "$ZIP"
 
 ./appcast.sh "$VERSION" "$BUILD" "$ZIP"
 
+git add docs/appcast.xml
 git commit -q -m "Release $VERSION (build $BUILD)" -- $PLIST docs/appcast.xml
 git tag -a "v$VERSION" -m "Nextroom $VERSION (build $BUILD)"
 git push -q origin HEAD "v$VERSION"

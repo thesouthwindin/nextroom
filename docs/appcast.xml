@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<rss version="2.0" xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle">
+  <channel>
+    <title>Nextroom</title>
+    <item>
+      <title>Nextroom 1.2.0</title>
+      <pubDate>Sat, 28 Nov 2026 15:21:38 +0000</pubDate>
+      <sparkle:version>3</sparkle:version>
+      <sparkle:shortVersionString>1.2.0</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>26.0</sparkle:minimumSystemVersion>
+      <description><![CDATA[<p>In-app updates.</p>
+<ul>
+<li>Nextroom checks for new versions and offers to install them: one click downloads, installs and relaunches (Sparkle). Updates are signed, and the app refuses any that don't match the key.</li>
+<li>*Check for Updates…* in the app menu, the menu bar's ⋯ menu and Settings, where automatic checks can be turned off.</li>
+<li>From 1.1.0, install 1.2.0 by hand once; later versions arrive in the app.</li>
+</ul>]]></description>
+      <enclosure url="https://github.com/thesouthwindin/nextroom/releases/download/v1.2.0/Nextroom-1.2.0.zip" sparkle:edSignature="w5p4ejHlqbpyHbx0pdbq3t2twJWAlyhyN/lJ2F0ZzuyE/zZDl7qZuY1MU0zXzC4wqZFJmkzYo7DBG5g93uqRAg==" length="2278261" type="application/octet-stream"/>
+    </item>
+  </channel>
+</rss>

@@ -17,9 +17,9 @@
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>
-	<string>1.1.0</string>
+	<string>1.2.0</string>
 	<key>CFBundleVersion</key>
-	<string>2</string>
+	<string>3</string>
 	<key>LSMinimumSystemVersion</key>
 	<string>26.0</string>
 	<key>NSBonjourServices</key>
@@ -35,14 +35,6 @@
 	<string>Nextroom finds the people in your flat on this Wi-Fi or Ethernet network so you can chat with them.</string>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>Nextroom uses the microphone only while you’re unmuted in a voice call, and sends the sound only to the people in that call on your network.</string>
-	<key>SUFeedURL</key>
-	<string>https://thesouthwindin.github.io/nextroom/appcast.xml</string>
-	<key>SUPublicEDKey</key>
-	<string>lzKvItKZemll3oej6fk54Ho58PFv8PmQtgZcDeYEhoc=</string>
-	<key>SUEnableInstallerLauncherService</key>
-	<true/>
-	<key>SUEnableAutomaticChecks</key>
-	<true/>
 	<key>NSPrincipalClass</key>
 	<string>NSApplication</string>
 	<key>NSServices</key>
@@ -65,5 +57,13 @@
 			</array>
 		</dict>
 	</array>
+	<key>SUEnableAutomaticChecks</key>
+	<true/>
+	<key>SUEnableInstallerLauncherService</key>
+	<true/>
+	<key>SUFeedURL</key>
+	<string>https://thesouthwindin.github.io/nextroom/appcast.xml</string>
+	<key>SUPublicEDKey</key>
+	<string>lzKvItKZemll3oej6fk54Ho58PFv8PmQtgZcDeYEhoc=</string>
 </dict>
 </plist>
