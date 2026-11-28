@@ -22,9 +22,13 @@ enum Frame: Codable, Equatable {
     case speedAsk(id: UUID, direct: Bool)
     /// Peer -> asker: the sink is listening on `port` (and advertised as `id` when direct).
     case speedReady(id: UUID, port: UInt16)
-    /// Voice (protocol 2+): room is "flat" or "direct" (a 1:1 call on this link); port is the sender's DTLS listener.
+    /// Voice (protocol 3+): room is "flat" or "direct" (a 1:1 call on this link). Port is unused since WebRTC (always 0).
     case voiceJoin(room: String, port: UInt16)
     case voiceLeave(room: String)
+    /// WebRTC offer, answer ("kind") or ICE candidate ("candidate", with mid and line) for the call in `room`.
+    case voiceSignal(room: String, kind: String, sdp: String, mid: String?, line: Int?)
+    /// Protocol 3+: the sender's profile photo (small JPEG), or nil when removed.
+    case avatar(jpeg: Data?)
 }
 
 enum WireError: Error { case tooLarge }
@@ -32,7 +36,7 @@ enum WireError: Error { case tooLarge }
 /// Versioned, length-prefixed frames: [version:1][length:4 big-endian][JSON].
 enum Wire {
     static let version: UInt8 = 1
-    static let protocolVersion = 2 // 2: voice frames
+    static let protocolVersion = 3 // 2: native voice, 3: WebRTC voice and profile photos
     static let maxFrame = 16 * 1024
     static let maxText = 8 * 1024
     static let headerSize = 5

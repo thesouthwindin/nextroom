@@ -181,15 +181,18 @@ final class WireTests: XCTestCase {
         XCTAssertNil(TransferWire.pack(Data(count: 10)))
     }
 
-    func testVoiceFramesAndSequence() throws {
-        for frame in [Frame.voiceJoin(room: "flat", port: 50_123), .voiceLeave(room: "direct")] {
-            let data = try Wire.encode(frame)
+    func testVoiceAndAvatarFrames() throws {
+        let sdp = String(repeating: "a=candidate:1 1 udp 2122260223 192.168.1.20 5000 typ host\r\n", count: 40)
+        for frame in [Frame.voiceJoin(room: "flat", port: 0), .voiceLeave(room: "direct"),
+                      .voiceSignal(room: "flat", kind: "offer", sdp: sdp, mid: nil, line: nil),
+                      .voiceSignal(room: "direct", kind: "candidate", sdp: "candidate:1 1 udp 1 10.0.0.2 9 typ host", mid: "0", line: 0),
+                      .avatar(jpeg: Data(repeating: 7, count: Avatar.maxBytes)), .avatar(jpeg: nil)] {
+            let data = try Wire.encode(frame) // a full-size photo must fit the 16 KiB control cap
             XCTAssertEqual(try Wire.decode(data.dropFirst(Wire.headerSize)), frame)
         }
-        XCTAssertTrue(VoiceEngine.isNewer(2, than: 1))
-        XCTAssertFalse(VoiceEngine.isNewer(1, than: 1))
-        XCTAssertFalse(VoiceEngine.isNewer(1, than: 2))
-        XCTAssertTrue(VoiceEngine.isNewer(0, than: 65_535)) // wraps
-        XCTAssertFalse(VoiceEngine.isNewer(65_535, than: 0))
+        let tuned = VoiceEngine.tune("a=fmtp:111 minptime=10;useinbandfec=1\r\n")
+        XCTAssertEqual(tuned, "a=fmtp:111 minptime=10;useinbandfec=1;maxaveragebitrate=64000\r\n")
+        XCTAssertEqual(VoiceEngine.tune(tuned), tuned)
+        XCTAssertNil(Avatar.checked(Data(repeating: 0, count: 100))) // not an image
     }
 }

@@ -92,7 +92,7 @@ struct PersonRow: View {
         let online = model.isOnline(peer.id)
         let unread = model.unread[.direct(peer.id)] ?? 0
         HStack(spacing: 8) {
-            AvatarView(name: peer.name, color: peer.color, size: 24, online: online)
+            AvatarView(name: peer.name, color: peer.color, id: peer.id, size: 24, online: online)
             Text(model.displayName(peer)).lineLimit(1)
         }
         .badge(unread)
@@ -113,7 +113,7 @@ struct ProfileFooter: View {
     var body: some View {
         if let profile = model.profile {
             HStack(spacing: 8) {
-                AvatarView(name: profile.name, color: profile.color, size: 26, online: true)
+                AvatarView(name: profile.name, color: profile.color, id: model.installID, size: 26, online: true)
                 VStack(alignment: .leading, spacing: 0) {
                     Text(profile.name).font(.system(size: 12, weight: .semibold)).lineLimit(1)
                     Text("Online").font(.system(size: 11)).foregroundStyle(.secondary)

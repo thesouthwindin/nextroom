@@ -38,5 +38,8 @@ codesign --force --sign "$SIGN_ID" "$SPK/XPCServices/Installer.xpc"
 codesign --force --sign "$SIGN_ID" --preserve-metadata=entitlements "$SPK/XPCServices/Downloader.xpc"
 codesign --force --sign "$SIGN_ID" "$SPK/Autoupdate" "$SPK/Updater.app"
 codesign --force --sign "$SIGN_ID" "$APP/Contents/Frameworks/Sparkle.framework"
+# WebRTC (voice, page 14).
+ditto .build/artifacts/webrtc-xcframework/LiveKitWebRTC/LiveKitWebRTC.xcframework/macos-arm64_x86_64/LiveKitWebRTC.framework "$APP/Contents/Frameworks/LiveKitWebRTC.framework"
+codesign --force --sign "$SIGN_ID" "$APP/Contents/Frameworks/LiveKitWebRTC.framework"
 codesign --force --sign "$SIGN_ID" --entitlements Resources/Nextroom.entitlements "$APP"
 echo "Built $APP"

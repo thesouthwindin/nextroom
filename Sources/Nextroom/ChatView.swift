@@ -195,7 +195,7 @@ struct Bubble: View {
         HStack(alignment: .top, spacing: 8) {
             if message.outgoing { Spacer(minLength: 40) }
             if showSender {
-                AvatarView(name: message.senderName, color: message.senderColor, size: 26).padding(.top, 16)
+                AvatarView(name: message.senderName, color: message.senderColor, id: message.senderID, size: 26).padding(.top, 16)
             } else if !message.outgoing && message.conv == .flat {
                 Color.clear.frame(width: 26, height: 1)
             }

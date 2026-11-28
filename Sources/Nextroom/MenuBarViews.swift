@@ -137,7 +137,7 @@ struct MenuBarView: View {
                     HStack {
                     Button { model.open(.direct(peer.id)) } label: {
                         HStack(spacing: 8) {
-                            AvatarView(name: peer.name, color: peer.color, size: 26, online: true)
+                            AvatarView(name: peer.name, color: peer.color, id: peer.id, size: 26, online: true)
                             Text(model.displayName(peer))
                             if unread > 0 {
                                 Text("\(unread)").font(.caption2.bold()).padding(.horizontal, 6).padding(.vertical, 2)
@@ -192,6 +192,7 @@ struct SettingsView: View {
             Toggle("Message Sounds", isOn: $model.soundsOn)
             Toggle("Show mini chat for new messages", isOn: $model.miniChatOn)
             Toggle("Hide Dock icon when closed", isOn: $model.hideDockWhenClosed)
+            MicrophonePicker()
             LabeledContent("Voice mute shortcut") { ShortcutRecorder() }
             Toggle("Check for updates automatically", isOn: $autoUpdate)
                 .onChange(of: autoUpdate) { Updates.updater.automaticallyChecksForUpdates = autoUpdate }

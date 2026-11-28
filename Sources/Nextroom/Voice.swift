@@ -1,11 +1,11 @@
 import AVFoundation
 import AppKit
 import Carbon
-import Network
+import LiveKitWebRTC
 
 
 /// Voice (page 14): one room in the space chat, or a 1:1 call in a direct chat. Everyone starts muted.
-/// Each pair in a call shares a DTLS link (same pinned keys as chat) carrying 20 ms Opus packets.
+/// Each pair in a call shares a WebRTC peer connection, set up over their chat link (see `VoiceEngine`).
 /// A broadcast is the same room, but the others are pulled in (muted, listening) without answering.
 struct VoiceState: Equatable {
     var conv: Conv
@@ -24,7 +24,7 @@ extension AppModel {
         case .flat: Array(links.values)
         case .direct(let id): links[id].map { [$0] } ?? []
         }
-        return all.filter { ($0.peer?.version ?? 1) >= 2 }
+        return all.filter { ($0.peer?.version ?? 1) >= 3 } // protocol 2 was the old native audio
     }
 
     /// Room names on the wire: "flat" / "direct", with "-cast" when the sender is broadcasting.
@@ -62,7 +62,7 @@ extension AppModel {
         guard let current = voice else { return }
         for link in voiceLinks(current.conv) { link.send(.voiceLeave(room: Self.room(current.conv))) }
         voiceEngine?.stop()
-        voiceEngine = nil; voice = nil; voicePort = nil
+        voiceEngine = nil; voice = nil
         MuteHotKey.unregister()
     }
 
@@ -85,6 +85,12 @@ extension AppModel {
     private func setMuted(_ on: Bool) {
         voice?.muted = on
         voiceEngine?.setMuted(on)
+    }
+
+    /// Settings › Microphone; nil is the system default.
+    var voiceInput: String? {
+        get { defaults.string(forKey: "voiceInput") }
+        set { defaults.set(newValue, forKey: "voiceInput"); VoiceEngine.useInput(newValue) }
     }
 
     /// macOS shows its own prompt with NSMicrophoneUsageDescription the first time.
@@ -112,33 +118,29 @@ extension AppModel {
     private func startVoice(_ conv: Conv, casting: Bool = false, castBy: String? = nil) {
         guard online, voice?.conv != conv else { return }
         leaveVoice()
-        let pins = self.pins
-        guard let engine = try? VoiceEngine(parameters: voiceParameters, keyFor: { pins[$0] }) else {
-            return NSLog("Nextroom: voice listener failed to start")
+        voiceEngine = VoiceEngine { [weak self] id, signal in
+            guard let link = self?.links[id], let room = self?.voice.map({ Self.room($0.conv) }) else { return }
+            switch signal {
+            case .sdp(let type, let sdp): link.send(.voiceSignal(room: room, kind: type, sdp: sdp, mid: nil, line: nil))
+            case .candidate(let sdp, let mid, let line): link.send(.voiceSignal(room: room, kind: "candidate", sdp: sdp, mid: mid, line: Int(line)))
+            }
         }
-        voiceEngine = engine
         voice = VoiceState(conv: conv, casting: casting, castBy: castBy)
-        engine.start { [weak self] port in
-            guard let self, voiceEngine === engine else { return }
-            guard let port else { return leaveVoice() }
-            voicePort = port
-            announceVoice()
-            reconcileVoice()
-            if TestSeams.voiceUnmute, voice?.muted == true { toggleMute() }
-        }
+        announceVoice()
+        reconcileVoice()
+        if TestSeams.voiceUnmute { toggleMute() }
         MuteHotKey.register(defaults)
     }
 
     private func announceVoice() {
-        guard let current = voice, let port = voicePort else { return }
-        for link in voiceLinks(current.conv) { link.send(.voiceJoin(room: Self.room(current.conv, cast: current.casting), port: port)) }
+        guard let current = voice else { return }
+        for link in voiceLinks(current.conv) { link.send(.voiceJoin(room: Self.room(current.conv, cast: current.casting), port: 0)) }
     }
 
-    func voiceJoined(room: String, port: UInt16, from peer: Peer) {
+    func voiceJoined(room: String, from peer: Peer) {
         let conv = Self.conv(room, peer)
         let wasIn = voiceIn[peer.id] == conv
         voiceIn[peer.id] = conv
-        voicePorts[peer.id] = port
         if room.hasSuffix("-cast"), voice == nil {
             // Pulled in without answering; a call already in progress is left alone.
             if soundsOn { Sounds.play("chat-received") }
@@ -158,32 +160,29 @@ extension AppModel {
 
     /// A new link: tell them which room we're in.
     func voiceLinkUp(_ link: Link) {
-        guard let current = voice, let port = voicePort, let id = link.peer?.id, (link.peer?.version ?? 1) >= 2,
+        guard let current = voice, let id = link.peer?.id, (link.peer?.version ?? 1) >= 3,
               current.conv == .flat || current.conv == .direct(id) else { return }
-        link.send(.voiceJoin(room: Self.room(current.conv, cast: current.casting), port: port))
+        link.send(.voiceJoin(room: Self.room(current.conv, cast: current.casting), port: 0))
     }
 
     func voicePeerGone(_ id: String) {
         voiceIn[id] = nil
-        voicePorts[id] = nil
         if voice?.castBy == id { return leaveVoice() }
         reconcileVoice()
     }
 
-    /// Media links to everyone in the same room. The lower install ID dials, like chat.
+    /// Media links to everyone in the same room. The lower install ID makes the offer, like chat dials.
     func reconcileVoice() {
         guard let engine = voiceEngine, let current = voice else { return }
-        var members: [String: NWEndpoint?] = [:]
-        for (id, conv) in voiceIn where conv == current.conv {
-            guard let link = links[id] else { continue }
-            var endpoint: NWEndpoint?
-            if installID < id, let port = voicePorts[id].flatMap(NWEndpoint.Port.init(rawValue:)),
-               case .hostPort(let host, _)? = link.connection.currentPath?.remoteEndpoint {
-                endpoint = .hostPort(host: host, port: port)
-            }
-            members[id] = endpoint
-        }
+        var members: [String: Bool] = [:]
+        for (id, conv) in voiceIn where conv == current.conv && links[id] != nil { members[id] = installID < id }
         engine.setMembers(members)
+    }
+
+    func voiceSignal(room: String, kind: String, sdp: String, mid: String?, line: Int?, from peer: Peer) {
+        guard voice?.conv == Self.conv(room, peer), sdp.utf8.count <= 12_000 else { return }
+        let signal: VoiceEngine.Signal = kind == "candidate" ? .candidate(sdp: sdp, mid: mid, line: Int32(clamping: line ?? 0)) : .sdp(type: kind, sdp: sdp)
+        voiceEngine?.received(signal, from: peer.id)
     }
 
     private func ring(_ peer: Peer) {
@@ -192,301 +191,228 @@ extension AppModel {
     }
 }
 
-/// Audio and media links for one call. All state lives on `queue`; the capture tap only resamples.
-final class VoiceEngine {
-    static let pcm = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 48000, channels: 1, interleaved: false)!
-    static let opus: AVAudioFormat = {
-        var d = AudioStreamBasicDescription(mSampleRate: 48000, mFormatID: kAudioFormatOpus, mFormatFlags: 0, mBytesPerPacket: 0,
-                                            mFramesPerPacket: 960, mBytesPerFrame: 0, mChannelsPerFrame: 1, mBitsPerChannel: 0, mReserved: 0)
-        return AVAudioFormat(streamDescription: &d)!
+/// WebRTC audio for one call (page 14): Opus with in-band FEC, NetEQ's adaptive jitter buffer and loss
+/// concealment, and Apple voice processing (echo cancellation, noise suppression) on one audio engine that
+/// both plays and records, so the canceller hears what the speakers play. Offers and ICE candidates travel
+/// on the pinned TLS chat links, so the DTLS fingerprints in them are as trusted as the chat itself.
+/// No STUN or TURN servers: only host candidates, so media stays on the LAN. Main queue only.
+final class VoiceEngine: NSObject {
+    enum Signal: Equatable {
+        case sdp(type: String, sdp: String)
+        case candidate(sdp: String, mid: String?, line: Int32)
+    }
+
+    static let factory: LKRTCPeerConnectionFactory = {
+        LKRTCInitializeSSL()
+        let f = LKRTCPeerConnectionFactory(audioDeviceModuleType: .audioEngine, bypassVoiceProcessing: false,
+                                           encoderFactory: nil, decoderFactory: nil, audioProcessingModule: nil)
+        let options = LKRTCPeerConnectionFactoryOptions()
+        options.ignoreVPNNetworkAdapter = true
+        options.ignoreCellularNetworkAdapter = true
+        f.setOptions(options)
+        let adm = f.audioDeviceModule
+        adm.setMuteMode(.restartEngine) // muted: the input side of the engine is off, so is the microphone
+        adm.setMicrophoneMuted(true)
+        adm.isAdvancedDuckingEnabled = false
+        adm.duckingLevel = .min // keep the game loud
+        return f
     }()
-    static let frame = 960 // 20 ms
-    /// Packets queued per speaker beyond which new ones are dropped, so delay can't build up.
-    static let maxQueued = 4
+    private static let none = LKRTCMediaConstraints(mandatoryConstraints: nil, optionalConstraints: nil)
 
-    final class Member {
-        var endpoint: NWEndpoint?
-        var connection: NWConnection?
-        var player = AVAudioPlayerNode()
-        let decoder = AVAudioConverter(from: VoiceEngine.opus, to: VoiceEngine.pcm)!
-        var queued = 0
-        var lastSeq: UInt16?
-        var received = 0
-        init(endpoint: NWEndpoint?) { self.endpoint = endpoint }
+    /// Microphones for Settings; nil or an unplugged one means the system default.
+    static var inputs: [LKRTCIODevice] { factory.audioDeviceModule.inputDevices }
+    static func useInput(_ deviceID: String?) {
+        let adm = factory.audioDeviceModule
+        adm.inputDevice = adm.inputDevices.first { $0.deviceId == deviceID } ?? LKRTCIODevice.defaultDevice(with: .input)
     }
 
-    private let queue = DispatchQueue(label: "app.nextroom.voice", qos: .userInteractive)
-    private let params: NWParameters
-    private let listener: NWListener
-    /// Install ID -> pinned key hash, read on the main queue's behalf when a link is checked.
-    private let keyFor: (String) -> String?
-    /// Playback. Capture is a separate engine that exists only while unmuted: voice processing fails
-    /// to start on an engine that also drives output (seen on macOS 26 with 96 kHz devices).
-    private var engine = AVAudioEngine()
-    private var capture: AVAudioEngine?
-    private var muted = true
-    private var stopped = false
-    private var members: [String: Member] = [:]
-    private var keys: [String: String] = [:] // pinned key hash -> install ID, for incoming links
-    private let encoder: AVAudioConverter
-    private var samples: [Float] = []
-    private var seq: UInt16 = 0
-    private var sent = 0
-    private var configObserver: NSObjectProtocol?
-    private var captureObserver: NSObjectProtocol?
+    fileprivate final class Member: NSObject, LKRTCPeerConnectionDelegate {
+        let id: String
+        let offerer: Bool
+        var pc: LKRTCPeerConnection?
+        /// Candidates wait until our description has gone out, or the other side can't use them yet.
+        var described = false
+        var outbox: [VoiceEngine.Signal] = []
+        weak var engine: VoiceEngine?
+        init(id: String, offerer: Bool, engine: VoiceEngine) { self.id = id; self.offerer = offerer; self.engine = engine }
 
-    init(parameters: NWParameters, keyFor: @escaping (String) -> String?) throws {
-        params = parameters
-        self.keyFor = keyFor
-        listener = try NWListener(using: parameters)
-        encoder = AVAudioConverter(from: Self.pcm, to: Self.opus)!
-        encoder.bitRate = 32_000
-    }
-
-    func start(ready: @escaping (UInt16?) -> Void) {
-        listener.stateUpdateHandler = { [weak self] state in
-            switch state {
-            case .ready: let port = self?.listener.port?.rawValue; DispatchQueue.main.async { ready(port) }
-            case .failed: DispatchQueue.main.async { ready(nil) }
-            default: break
+        func peerConnection(_ pc: LKRTCPeerConnection, didGenerate candidate: LKRTCIceCandidate) {
+            let signal = VoiceEngine.Signal.candidate(sdp: candidate.sdp, mid: candidate.sdpMid, line: candidate.sdpMLineIndex)
+            DispatchQueue.main.async { [self] in
+                guard self.pc === pc else { return }
+                if described { engine?.deliver(id, signal) } else { outbox.append(signal) }
             }
         }
-        listener.newConnectionHandler = { [weak self] c in self?.accept(c) }
-        listener.start(queue: queue)
-        queue.async { self.rebuild() }
+        func peerConnection(_ pc: LKRTCPeerConnection, didChange state: LKRTCIceConnectionState) {
+            DispatchQueue.main.async { [self] in
+                guard self.pc === pc else { return }
+                Metrics.log.notice("voice ice peer=\(self.id.prefix(4), privacy: .public) state=\(state.rawValue, privacy: .public)")
+                if state == .failed, offerer { engine?.redial(self) }
+                if state == .connected { engine?.applyMute() } // starting to record clears the module's mute
+            }
+        }
+        func peerConnection(_ pc: LKRTCPeerConnection, didChange stateChanged: LKRTCSignalingState) {}
+        func peerConnection(_ pc: LKRTCPeerConnection, didAdd stream: LKRTCMediaStream) {}
+        func peerConnection(_ pc: LKRTCPeerConnection, didRemove stream: LKRTCMediaStream) {}
+        func peerConnectionShouldNegotiate(_ pc: LKRTCPeerConnection) {}
+        func peerConnection(_ pc: LKRTCPeerConnection, didChange newState: LKRTCIceGatheringState) {}
+        func peerConnection(_ pc: LKRTCPeerConnection, didRemove candidates: [LKRTCIceCandidate]) {}
+        func peerConnection(_ pc: LKRTCPeerConnection, didOpen dataChannel: LKRTCDataChannel) {}
+    }
+
+    private let track: LKRTCAudioTrack
+    fileprivate let deliver: (String, Signal) -> Void
+    private var members: [String: Member] = [:]
+    private var statsTimer: Timer?
+    private var muted = true
+
+    /// `send` delivers a signal to that install ID over its chat link.
+    init(send: @escaping (String, Signal) -> Void) {
+        deliver = send
+        let f = Self.factory
+        f.audioDeviceModule.setMicrophoneMuted(true)
+        track = f.audioTrack(with: f.audioSource(with: Self.none), trackId: "voice")
+        track.isEnabled = false
+        super.init()
+        var ticks = 0
+        // shortcut: polls the module's mute, because starting to record clears it; upgrade to its observer if it gets noisy.
+        statsTimer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
+            self?.applyMute()
+            ticks += 1
+            if ticks % 10 == 0 { self?.logStats() }
+        }
     }
 
     func stop() {
-        queue.async { [self] in
-            stopped = true
-            listener.cancel()
-            members.values.forEach { $0.connection?.cancel() }
-            members = [:]
-            stopCapture()
-            if let configObserver { NotificationCenter.default.removeObserver(configObserver) }
-            engine.stop()
-        }
+        statsTimer?.invalidate()
+        members.values.forEach { $0.pc?.close() }
+        members = [:]
+        Self.factory.audioDeviceModule.setMicrophoneMuted(true)
     }
 
     func setMuted(_ on: Bool) {
-        queue.async { [self] in
-            guard muted != on, !stopped else { return }
-            muted = on
-            if on { stopCapture() } else { startCapture() } // muted: no capture engine, so the microphone is off
+        muted = on
+        applyMute()
+        Metrics.log.notice("voice muted=\(on, privacy: .public)")
+    }
+
+    fileprivate func applyMute() {
+        track.isEnabled = !muted
+        let adm = Self.factory.audioDeviceModule
+        if adm.engineState.inputMuted.boolValue != muted { adm.setMicrophoneMuted(muted) }
+    }
+
+    /// The people in this room: install ID -> whether this Mac makes the offer (the lower ID, like chat).
+    func setMembers(_ list: [String: Bool]) {
+        for (id, m) in members where list[id] == nil { m.pc?.close(); members[id] = nil }
+        for (id, offerer) in list where members[id] == nil {
+            let m = Member(id: id, offerer: offerer, engine: self)
+            members[id] = m
+            if offerer { offer(m) }
         }
     }
 
-    /// The people in this room; an endpoint means this Mac dials them.
-    func setMembers(_ list: [String: NWEndpoint?]) {
-        queue.async { [self] in
-            guard !stopped else { return }
-            for (id, member) in members where list[id] == nil {
-                member.connection?.cancel()
-                engine.detach(member.player)
-                members[id] = nil
-            }
-            keys = [:]
-            for (id, endpoint) in list {
-                if let key = keyFor(id) { keys[key] = id }
-                let member = members[id] ?? {
-                    let m = Member(endpoint: endpoint)
-                    members[id] = m
-                    attach(m)
-                    return m
-                }()
-                member.endpoint = endpoint
-                if member.connection == nil, let endpoint { dial(id, endpoint) }
-            }
-        }
-    }
-
-    // MARK: Links
-
-    private func dial(_ id: String, _ endpoint: NWEndpoint) {
-        let c = NWConnection(to: endpoint, using: params)
-        members[id]?.connection = c
-        c.stateUpdateHandler = { [weak self, weak c] state in
-            guard let self, let c else { return }
-            switch state {
-            case .ready:
-                guard DeviceIdentity.peerKeyHash(c) == keyFor(id), let m = members[id], m.connection === c else { return c.cancel() }
-                receive(c, m)
-            case .failed, .cancelled:
-                guard let m = members[id], m.connection === c else { return }
-                m.connection = nil
-                queue.asyncAfter(deadline: .now() + 1) { [weak self] in // the peer may not have listed us yet
-                    guard let self, !stopped, let m = members[id], m.connection == nil, let e = m.endpoint else { return }
-                    dial(id, e)
+    func received(_ signal: Signal, from id: String) {
+        guard let m = members[id] else { return }
+        switch signal {
+        case .sdp(type: "offer", let sdp) where !m.offerer:
+            // Every offer starts afresh: the other side made a new connection (first try or after a failure).
+            guard let pc = connection(m) else { return }
+            pc.setRemoteDescription(LKRTCSessionDescription(type: .offer, sdp: sdp)) { [weak self] error in
+                guard error == nil else { return Metrics.log.error("voice offer rejected: \(String(describing: error), privacy: .public)") }
+                pc.answer(for: Self.none) { answer, _ in
+                    guard let answer else { return }
+                    self?.describe(m, pc, LKRTCSessionDescription(type: .answer, sdp: Self.tune(answer.sdp)), "answer")
                 }
-            default: break
+            }
+        case .sdp(type: "answer", let sdp) where m.offerer:
+            m.pc?.setRemoteDescription(LKRTCSessionDescription(type: .answer, sdp: sdp)) { error in
+                if let error { Metrics.log.error("voice answer rejected: \(String(describing: error), privacy: .public)") }
+            }
+        case .candidate(let sdp, let mid, let line):
+            m.pc?.add(LKRTCIceCandidate(sdp: sdp, sdpMLineIndex: line, sdpMid: mid)) { _ in }
+        default: break
+        }
+    }
+
+    private func connection(_ m: Member) -> LKRTCPeerConnection? {
+        m.pc?.close()
+        m.described = false
+        m.outbox = []
+        let config = LKRTCConfiguration()
+        config.iceServers = []
+        config.sdpSemantics = .unifiedPlan
+        config.tcpCandidatePolicy = .disabled
+        config.bundlePolicy = .maxBundle
+        config.rtcpMuxPolicy = .require
+        config.continualGatheringPolicy = .gatherContinually // a new address after a Wi-Fi roam
+        let pc = Self.factory.peerConnection(with: config, constraints: Self.none, delegate: m)
+        pc?.add(track, streamIds: ["voice"])
+        m.pc = pc
+        return pc
+    }
+
+    private func offer(_ m: Member) {
+        guard let pc = connection(m) else { return }
+        pc.offer(for: Self.none) { [weak self] sdp, _ in
+            guard let sdp else { return }
+            self?.describe(m, pc, LKRTCSessionDescription(type: .offer, sdp: Self.tune(sdp.sdp)), "offer")
+        }
+    }
+
+    fileprivate func redial(_ m: Member) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in
+            guard let self, members[m.id] === m else { return }
+            offer(m)
+        }
+    }
+
+    private func describe(_ m: Member, _ pc: LKRTCPeerConnection, _ local: LKRTCSessionDescription, _ type: String) {
+        pc.setLocalDescription(local) { [weak self] error in
+            DispatchQueue.main.async {
+                guard let self, error == nil, m.pc === pc else { return }
+                self.deliver(m.id, .sdp(type: type, sdp: local.sdp))
+                m.described = true
+                m.outbox.forEach { self.deliver(m.id, $0) }
+                m.outbox = []
             }
         }
-        c.start(queue: queue)
     }
 
-    private func accept(_ c: NWConnection) {
-        c.stateUpdateHandler = { [weak self, weak c] state in
-            guard let self, let c else { return }
-            switch state {
-            case .ready:
-                // Only someone pinned and in this room; the key proves who it is.
-                guard let key = DeviceIdentity.peerKeyHash(c), let id = keys[key], let m = members[id], m.endpoint == nil
-                else { return c.cancel() }
-                if m.connection !== c { m.connection?.cancel(); m.connection = c }
-                receive(c, m)
-            case .failed: c.cancel()
-            case .cancelled:
-                for m in members.values where m.connection === c { m.connection = nil }
-            default: break
+
+    /// 64 kbit/s Opus: full-band voice is cheap on a LAN. In-band FEC rebuilds a lost packet from the next one.
+    static func tune(_ sdp: String) -> String {
+        guard !sdp.contains("maxaveragebitrate") else { return sdp }
+        return sdp.replacingOccurrences(of: "useinbandfec=1", with: "useinbandfec=1;maxaveragebitrate=64000")
+    }
+
+    /// Every 10 s per person: loss, concealment (heard glitches), jitter buffer delay and round trip.
+    private func logStats() {
+        for m in members.values {
+            let e = Self.factory.audioDeviceModule.engineState
+            let p = Self.factory.audioDeviceModule.platformAudioProcessingState
+            let mic = "\(e.inputRunning.boolValue && !e.inputMuted.boolValue ? "on" : "off") aec=\(p.echoCancellation.isActive) ns=\(p.noiseSuppression.isActive)"
+            m.pc?.statistics { report in
+                var line = "voice stats peer=\(m.id.prefix(4)) mic=\(mic)"
+                var rtt = false
+                for s in report.statistics.values {
+                    let v = s.values
+                    func n(_ k: String) -> Double { (v[k] as? NSNumber)?.doubleValue ?? 0 }
+                    if s.type == "inbound-rtp", v["kind"] as? String == "audio" {
+                        let total = max(1, n("totalSamplesReceived")), emitted = max(1, n("jitterBufferEmittedCount"))
+                        line += String(format: " rx=%.0f lost=%.0f concealed=%.2f%% jitter_ms=%.1f buffer_ms=%.0f",
+                                       n("packetsReceived"), n("packetsLost"), 100 * n("concealedSamples") / total,
+                                       1000 * n("jitter"), 1000 * n("jitterBufferDelay") / emitted)
+                    } else if s.type == "outbound-rtp", v["kind"] as? String == "audio" {
+                        line += String(format: " tx=%.0f", n("packetsSent"))
+                    } else if s.type == "candidate-pair", !rtt, v["nominated"] as? Bool == true, v["state"] as? String == "succeeded" {
+                        rtt = true
+                        line += String(format: " rtt_ms=%.0f", 1000 * n("currentRoundTripTime"))
+                    }
+                }
+                Metrics.log.notice("\(line, privacy: .public)")
             }
         }
-        c.start(queue: queue)
-    }
-
-    private func receive(_ c: NWConnection, _ m: Member) {
-        c.receiveMessage { [weak self] data, _, _, error in
-            guard let self, error == nil, m.connection === c else { return }
-            if let data { play(data, m) }
-            receive(c, m)
-        }
-    }
-
-    // MARK: Audio
-
-    private func rebuild() {
-        if let configObserver { NotificationCenter.default.removeObserver(configObserver) }
-        engine.stop()
-        for m in members.values { engine.detach(m.player) }
-        engine = AVAudioEngine()
-        for m in members.values { attach(m) }
-        _ = engine.mainMixerNode
-        engine.prepare()
-        do { try engine.start() } catch { Metrics.log.error("voice playback failed: \(error.localizedDescription, privacy: .public)") }
-        for m in members.values where engine.isRunning { m.player.play() }
-        // A headset plugged in or out: start again on the new devices.
-        configObserver = NotificationCenter.default.addObserver(forName: .AVAudioEngineConfigurationChange, object: engine, queue: nil) { [weak self] _ in
-            self?.queue.async { if self?.stopped == false { self?.rebuild() } }
-        }
-    }
-
-    /// Microphone with Apple's voice processing (echo cancellation, noise suppression).
-    private func startCapture() {
-        stopCapture()
-        let capture = AVAudioEngine()
-        let input = capture.inputNode
-        do {
-            try input.setVoiceProcessingEnabled(true)
-            input.voiceProcessingOtherAudioDuckingConfiguration = .init(enableAdvancedDucking: false, duckingLevel: .min) // keep the game loud
-        } catch {
-            Metrics.log.error("voice processing unavailable: \(error.localizedDescription, privacy: .public)")
-        }
-        installTap(input)
-        capture.prepare()
-        do { try capture.start() } catch {
-            Metrics.log.error("voice capture failed: \(error.localizedDescription, privacy: .public)")
-            return input.removeTap(onBus: 0)
-        }
-        self.capture = capture
-        captureObserver = NotificationCenter.default.addObserver(forName: .AVAudioEngineConfigurationChange, object: capture, queue: nil) { [weak self] _ in
-            self?.queue.async { if let self, !self.stopped, !self.muted { self.startCapture() } }
-        }
-    }
-
-    private func stopCapture() {
-        if let captureObserver { NotificationCenter.default.removeObserver(captureObserver) }
-        captureObserver = nil
-        capture?.inputNode.removeTap(onBus: 0)
-        capture?.stop()
-        capture = nil
-        samples = [] // nothing captured is kept
-    }
-
-    private func attach(_ m: Member) {
-        m.player = AVAudioPlayerNode()
-        m.queued = 0
-        engine.attach(m.player)
-        engine.connect(m.player, to: engine.mainMixerNode, format: Self.pcm)
-        if engine.isRunning { m.player.play() }
-    }
-
-    private func installTap(_ input: AVAudioInputNode) {
-        let format = input.outputFormat(forBus: 0)
-        guard format.sampleRate > 0, format.channelCount > 0,
-              let mono = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: format.sampleRate, channels: 1, interleaved: false),
-              let resampler = AVAudioConverter(from: mono, to: Self.pcm) else { return }
-        input.installTap(onBus: 0, bufferSize: AVAudioFrameCount(Self.frame), format: format) { [weak self] full, _ in
-            // Voice processing returns several channels; the first is the processed voice.
-            guard let buffer = AVAudioPCMBuffer(pcmFormat: mono, frameCapacity: full.frameLength),
-                  let src = full.floatChannelData?[0] else { return }
-            buffer.frameLength = full.frameLength
-            buffer.floatChannelData![0].update(from: src, count: Int(full.frameLength))
-            let capacity = AVAudioFrameCount(Double(full.frameLength) * 48_000 / format.sampleRate) + 64
-            guard let out = AVAudioPCMBuffer(pcmFormat: Self.pcm, frameCapacity: capacity) else { return }
-            var fed = false
-            resampler.convert(to: out, error: nil) { _, status in
-                if fed { status.pointee = .noDataNow; return nil }
-                fed = true; status.pointee = .haveData; return buffer
-            }
-            let chunk = Array(UnsafeBufferPointer(start: out.floatChannelData![0], count: Int(out.frameLength)))
-            self?.queue.async { self?.encode(chunk) }
-        }
-    }
-
-    private func encode(_ chunk: [Float]) {
-        guard !muted, !stopped else { return }
-        samples += chunk
-        while samples.count >= Self.frame {
-            guard let pcm = AVAudioPCMBuffer(pcmFormat: Self.pcm, frameCapacity: AVAudioFrameCount(Self.frame)) else { return }
-            pcm.frameLength = AVAudioFrameCount(Self.frame)
-            samples.withUnsafeBufferPointer { pcm.floatChannelData![0].update(from: $0.baseAddress!, count: Self.frame) }
-            samples.removeFirst(Self.frame)
-            let out = AVAudioCompressedBuffer(format: Self.opus, packetCapacity: 1, maximumPacketSize: encoder.maximumOutputPacketSize)
-            var fed = false
-            encoder.convert(to: out, error: nil) { _, status in
-                if fed { status.pointee = .noDataNow; return nil }
-                fed = true; status.pointee = .haveData; return pcm
-            }
-            guard out.packetCount > 0, out.byteLength > 0 else { continue }
-            var packet = Data([UInt8(seq >> 8), UInt8(seq & 0xff)])
-            packet.append(Data(bytes: out.data, count: Int(out.byteLength)))
-            seq &+= 1
-            for m in members.values { m.connection?.send(content: packet, completion: .idempotent) }
-            sent += 1
-            if sent % 500 == 0 { Metrics.log.notice("voice tx packets=\(self.sent, privacy: .public)") }
-        }
-    }
-
-    /// Sequence numbers wrap at 65,536 (about 22 minutes of 20 ms packets).
-    static func isNewer(_ seq: UInt16, than last: UInt16) -> Bool { Int16(bitPattern: seq &- last) > 0 }
-
-    private func play(_ data: Data, _ m: Member) {
-        guard data.count > 2, !stopped else { return }
-        let bytes = [UInt8](data)
-        let seq = UInt16(bytes[0]) << 8 | UInt16(bytes[1])
-        if let last = m.lastSeq, !Self.isNewer(seq, than: last) { return } // late or repeated
-        m.lastSeq = seq
-        m.received += 1
-        if m.received % 500 == 0 { Metrics.log.notice("voice rx packets=\(m.received, privacy: .public)") }
-        guard m.queued < Self.maxQueued, engine.isRunning else { return }
-        let size = bytes.count - 2
-        let packet = AVAudioCompressedBuffer(format: Self.opus, packetCapacity: 1, maximumPacketSize: size)
-        bytes.withUnsafeBufferPointer { packet.data.copyMemory(from: $0.baseAddress! + 2, byteCount: size) }
-        packet.byteLength = UInt32(size)
-        packet.packetCount = 1
-        packet.packetDescriptions![0] = AudioStreamPacketDescription(mStartOffset: 0, mVariableFramesInPacket: 0, mDataByteSize: UInt32(size))
-        guard let pcm = AVAudioPCMBuffer(pcmFormat: Self.pcm, frameCapacity: AVAudioFrameCount(Self.frame)) else { return }
-        var fed = false
-        m.decoder.convert(to: pcm, error: nil) { _, status in
-            if fed { status.pointee = .noDataNow; return nil }
-            fed = true; status.pointee = .haveData; return packet
-        }
-        guard pcm.frameLength > 0 else { return }
-        m.queued += 1
-        let player = m.player
-        player.scheduleBuffer(pcm) { [weak self] in
-            self?.queue.async { if m.player === player { m.queued = max(0, m.queued - 1) } }
-        }
-        if !player.isPlaying { player.play() }
     }
 }
 

@@ -1,4 +1,5 @@
 import SwiftUI
+import LiveKitWebRTC
 import AppKit
 
 /// Voice status for one conversation: who's in it, plus Join / Mute / Leave, or Answer / Decline for a 1:1 call.
@@ -64,6 +65,26 @@ struct VoiceBar: View {
         }
         if joined { return prefix + (names.isEmpty ? "Voice: just you" : "Voice: you, " + names.joined(separator: ", ")) }
         return prefix + "Voice: " + names.joined(separator: ", ")
+    }
+}
+
+/// Settings › Microphone. Echo cancellation and noise suppression apply to whichever is chosen.
+struct MicrophonePicker: View {
+    @Environment(AppModel.self) private var model
+    @State private var inputs: [(id: String, name: String)] = []
+    @State private var chosen = ""
+
+    var body: some View {
+        Picker("Microphone", selection: $chosen) {
+            Text("System default").tag("")
+            ForEach(inputs, id: \.id) { Text($0.name).tag($0.id) }
+            if !chosen.isEmpty, !inputs.contains(where: { $0.id == chosen }) { Text("Not connected").tag(chosen) }
+        }
+        .onAppear {
+            inputs = VoiceEngine.inputs.filter { !$0.isDefault }.map { ($0.deviceId, $0.name) }
+            chosen = model.voiceInput ?? ""
+        }
+        .onChange(of: chosen) { model.voiceInput = chosen.isEmpty ? nil : chosen }
     }
 }
 

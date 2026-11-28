@@ -54,7 +54,7 @@ struct MiniChatView: View {
             if let conv = model.miniConv {
                 HStack(spacing: 8) {
                     if case .direct(let id) = conv, let peer = model.known[id] {
-                        AvatarView(name: peer.name, color: peer.color, size: 22, online: model.isOnline(id))
+                        AvatarView(name: peer.name, color: peer.color, id: peer.id, size: 22, online: model.isOnline(id))
                     } else {
                         Image(systemName: "bubble.left.and.bubble.right.fill").foregroundStyle(Palette.accent)
                             .accessibilityHidden(true)

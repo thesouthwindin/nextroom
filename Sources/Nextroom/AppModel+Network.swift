@@ -15,21 +15,13 @@ extension AppModel {
         return params
     }
 
-    /// Voice: the same mutual auth over UDP (DTLS 1.2 is the newest Network.framework offers).
-    var voiceParameters: NWParameters {
-        let params = NWParameters(dtls: tlsOptions(dtls: true), udp: NWProtocolUDP.Options())
-        params.includePeerToPeer = false
-        params.serviceClass = .interactiveVoice
-        return params
-    }
-
-    func tlsOptions(dtls: Bool = false) -> NWProtocolTLS.Options {
+    func tlsOptions() -> NWProtocolTLS.Options {
         let tls = NWProtocolTLS.Options()
         let sec = tls.securityProtocolOptions
         if let identity, let secIdentity = sec_identity_create(identity) {
             sec_protocol_options_set_local_identity(sec, secIdentity)
         }
-        sec_protocol_options_set_min_tls_protocol_version(sec, dtls ? .DTLSv12 : .TLSv13)
+        sec_protocol_options_set_min_tls_protocol_version(sec, .TLSv13)
         sec_protocol_options_set_peer_authentication_required(sec, true)
         // Self-signed certs: TLS proves the peer holds the key; trust is the pin checked at hello.
         sec_protocol_options_set_verify_block(sec, { _, _, complete in complete(true) }, .main)
@@ -195,8 +187,12 @@ extension AppModel {
             openSpeedSink(id: id, direct: direct, for: peer.id, on: link)
         case .speedReady(let id, let port):
             speedSinkReady(id: id, port: port, from: peer.id)
-        case .voiceJoin(let room, let port):
-            voiceJoined(room: room, port: port, from: peer)
+        case .voiceJoin(let room, _):
+            voiceJoined(room: room, from: peer)
+        case .voiceSignal(let room, let kind, let sdp, let mid, let line):
+            voiceSignal(room: room, kind: kind, sdp: sdp, mid: mid, line: line, from: peer)
+        case .avatar(let jpeg):
+            avatars[peer.id] = jpeg.flatMap(Avatar.checked)
         case .voiceLeave(let room):
             voiceLeft(room: room, from: peer)
         }
@@ -226,6 +222,7 @@ extension AppModel {
         backoff[id] = nil
         resumePaused(for: id) // reconnect to the pinned peer and request missing ranges only
         voiceLinkUp(link)
+        if version >= 3, let photo { link.send(.avatar(jpeg: photo)) }
         testSeamPeerOnline(id)
     }
 }

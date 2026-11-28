@@ -3,6 +3,20 @@
 Each release has a version (what people see, e.g. 1.2.0) and a build number that goes up by one
 with every release and is never reused. Both are in `Resources/Info.plist`; `./release.sh` sets them.
 
+## 1.3.0
+
+Smooth voice, profile photos, microphone choice.
+
+- Voice is rebuilt on WebRTC: no more echo on speakers and no more breaking up. An adaptive jitter
+  buffer smooths Wi-Fi hiccups, lost packets are concealed or rebuilt (Opus FEC), and audio is
+  64 kbit/s. Echo cancellation and noise suppression run on the same audio engine as playback.
+- Muting turns the microphone fully off.
+- Settings › Microphone: use the system default or pick a device.
+- Profile photos: add, change or remove one in Edit Profile; it shows in chats, the sidebar and
+  the menu bar.
+- Calls and photos work between Macs on 1.3.0 or later. Older versions still chat and share files.
+- Calls are set up over the encrypted chat link with no outside servers; audio stays on your network.
+
 ## 1.2.0
 
 In-app updates.

@@ -27,11 +27,13 @@ Built by **Amal Manoj**. Free for everyone to use and build. Not for resale (see
 ## What it does
 
 - **Finds people nearby on its own.** Bonjour discovery on the local network. Nothing to set up.
+- **Profiles with photos.** A name, a colour, and an optional photo.
 - **Room chat and direct chat.** Delivery receipts ("Delivered to 2 of 3"), retry, unread counts.
   Messages live in memory only and are gone when you quit.
 - **Voice for game night.** A voice room in the room chat, 1:1 calls, and *Broadcast* to talk to
-  everyone at once without them answering. Opus audio with Apple's echo cancellation, Mac to Mac.
-  You join muted, the microphone is off whenever you're muted, and a global mute shortcut
+  everyone at once without them answering. WebRTC audio (Opus, adaptive jitter buffer, loss
+  concealment) with Apple's echo cancellation and noise suppression, Mac to Mac with no servers.
+  Pick your microphone in Settings. You join muted, the microphone is off whenever you're muted, and a global mute shortcut
   (⌃⌥M) works over full-screen games.
 - **Sends anything, any size.** Drop files or folders on a person, a chat, or the menu bar icon, or
   right-click in Finder › *Share with Nextroom*.
@@ -50,7 +52,7 @@ Built by **Amal Manoj**. Free for everyone to use and build. Not for resale (see
 ## Private by design
 
 - Everything stays on your local network. There is no Nextroom server and no analytics.
-- Every connection is mutual **TLS 1.3** (voice uses DTLS with the same keys). Each Mac has its own key; the first time two Macs meet,
+- Every connection is mutual **TLS 1.3** (voice is WebRTC, set up over those links, so its DTLS keys are as trusted as chat). Each Mac has its own key; the first time two Macs meet,
   each pins the other's key, and you're warned if it ever changes.
 - Chat history is never written to disk.
 

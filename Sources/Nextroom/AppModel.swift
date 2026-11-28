@@ -71,9 +71,15 @@ final class AppModel {
     /// The call this Mac is in, and which room each peer is in (as seen from here: .flat or .direct(peer)).
     var voice: VoiceState?
     var voiceIn: [String: Conv] = [:]
-    @ObservationIgnored var voicePorts: [String: UInt16] = [:]
-    @ObservationIgnored var voicePort: UInt16?
     @ObservationIgnored var voiceEngine: VoiceEngine?
+    /// This Mac's profile photo (small JPEG), sent to peers at protocol 3+; theirs are kept in RAM only.
+    var photo: Data? {
+        didSet {
+            defaults.set(photo, forKey: "profile.photo")
+            for link in links.values where (link.peer?.version ?? 1) >= 3 { link.send(.avatar(jpeg: photo)) }
+        }
+    }
+    var avatars: [String: Data] = [:]
     @ObservationIgnored let journals: JournalStore
 
     init() {
@@ -94,6 +100,7 @@ final class AppModel {
         if let name = defaults.string(forKey: "profile.name") {
             profile = Profile(name: name, color: defaults.integer(forKey: "profile.color"))
         }
+        photo = defaults.data(forKey: "profile.photo").flatMap(Avatar.checked)
         wantsOnline = defaults.object(forKey: "wantsOnline") as? Bool ?? false
         soundsOn = defaults.object(forKey: "soundsOn") as? Bool ?? true
         hideDockWhenClosed = defaults.object(forKey: "hideDockWhenClosed") as? Bool ?? true
@@ -158,7 +165,7 @@ final class AppModel {
         links = [:]; pending = [:]
         all.forEach { $0.close() }
         listed = [:]; backoff = [:]; seen = []
-        messages = [:]; unread = [:]; drafts = [:]; known = [:]; voiceIn = [:]; voicePorts = [:]
+        messages = [:]; unread = [:]; drafts = [:]; known = [:]; voiceIn = [:]; avatars = [:]
         pauseAllJobs("Paused while offline.")
         MiniChat.close()
         online = false
