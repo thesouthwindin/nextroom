@@ -15,6 +15,7 @@ struct ChatView: View {
 
     var body: some View {
         VStack(spacing: 0) {
+            VoiceBar(conv: conv).padding(.horizontal, 12).padding(.top, 6)
             if model.localNetworkDenied {
                 DeniedView()
             } else {
@@ -30,6 +31,24 @@ struct ChatView: View {
         }
         .background(Palette.chat)
         .toolbar {
+            if model.voice?.conv != conv {
+                ToolbarItem {
+                    Button { model.joinVoice(conv) } label: { Image(systemName: peerID == nil ? "waveform" : "phone") }
+                        .disabled(!model.canVoice(conv))
+                        .help(peerID == nil ? "Join Voice" : "Call")
+                        .accessibilityLabel(peerID == nil ? "Join Voice" : "Call")
+                }
+                .sharedBackgroundVisibility(.hidden)
+            }
+            if model.voice?.conv != conv || model.voice?.casting == false {
+                ToolbarItem {
+                    Button { model.broadcast(conv) } label: { Image(systemName: "megaphone") }
+                        .disabled(!model.canVoice(conv))
+                        .help("Broadcast: talk now, they hear you without answering")
+                        .accessibilityLabel("Broadcast")
+                }
+                .sharedBackgroundVisibility(.hidden)
+            }
             if let peerID {
                 ToolbarItem {
                     Button { model.testSpeed(with: peerID) } label: { Image(systemName: "speedometer") }

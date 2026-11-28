@@ -180,4 +180,16 @@ final class WireTests: XCTestCase {
         XCTAssertNil(TransferWire.pack(noise))
         XCTAssertNil(TransferWire.pack(Data(count: 10)))
     }
+
+    func testVoiceFramesAndSequence() throws {
+        for frame in [Frame.voiceJoin(room: "flat", port: 50_123), .voiceLeave(room: "direct")] {
+            let data = try Wire.encode(frame)
+            XCTAssertEqual(try Wire.decode(data.dropFirst(Wire.headerSize)), frame)
+        }
+        XCTAssertTrue(VoiceEngine.isNewer(2, than: 1))
+        XCTAssertFalse(VoiceEngine.isNewer(1, than: 1))
+        XCTAssertFalse(VoiceEngine.isNewer(1, than: 2))
+        XCTAssertTrue(VoiceEngine.isNewer(0, than: 65_535)) // wraps
+        XCTAssertFalse(VoiceEngine.isNewer(65_535, than: 0))
+    }
 }

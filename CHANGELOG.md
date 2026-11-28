@@ -3,6 +3,24 @@
 Each release has a version (what people see, e.g. 1.2.0) and a build number that goes up by one
 with every release and is never reused. Both are in `Resources/Info.plist`; `./release.sh` sets them.
 
+## 1.1.0
+
+Voice.
+
+- A voice room in the space chat (Join Voice) and 1:1 calls from a direct chat, with Answer and
+  Decline. Everyone joins muted; Mute and Leave are in the chat and the menu bar.
+- Broadcast (megaphone button, or the menu bar): talk to the space or one person straight away;
+  their Macs join muted and play it without answering, and leave when you stop.
+- Joining and answering only listen, so they never wait on the microphone; macOS asks for the
+  microphone on your first unmute. If it's off, the call bar says so and links to Settings.
+- System-wide mute shortcut (⌃⌥M by default, change it in Settings), works over full-screen games.
+- Opus audio with Apple's echo cancellation, sent Mac to Mac over DTLS with the same pinned keys
+  as chat. No servers. The microphone is off whenever you're muted.
+- Notifications show the Nextroom logo.
+- Speeds (speed test and transfers) are shown in Mbps.
+- Menu bar: a chat button next to each person opens the mini chat; sending files is now a paperclip.
+- Voice needs 1.1.0 on both Macs; chat and transfers still work with 1.0.0.
+
 ## 1.0.0
 
 First public release.

@@ -50,7 +50,7 @@ extension AppModel {
     }
 
     private func speedFinished(_ peerID: String, direct: Bool, rate: Double?, via: String) {
-        let text = rate.map { String(format: "%.0f MB/s", $0 / 1_000_000) + (via.isEmpty ? "" : " (\(via))") }
+        let text = rate.map { String(format: "%.0f Mbps", $0 * 8 / 1_000_000) + (via.isEmpty ? "" : " (\(via))") }
             ?? "not available" + (via.isEmpty ? "" : " (\(via))")
         Metrics.log.notice("speedtest direct=\(direct, privacy: .public) result=\(text, privacy: .public)")
         if direct {

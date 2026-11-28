@@ -148,8 +148,13 @@ struct MenuBarView: View {
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel("Chat with \(model.displayName(peer))\(unread > 0 ? ", \(unread) unread" : "")")
-                    Button { model.chooseAndSend(to: peer.id) } label: { Image(systemName: "folder") }
+                    Button { MiniChat.show(.direct(peer.id)) } label: { Image(systemName: "bubble.left") }
                         .buttonStyle(.borderless)
+                        .help("Open mini chat")
+                        .accessibilityLabel("Mini chat with \(model.displayName(peer))")
+                    Button { model.chooseAndSend(to: peer.id) } label: { Image(systemName: "paperclip") }
+                        .buttonStyle(.borderless)
+                        .help("Send files")
                         .accessibilityLabel("Send files to \(model.displayName(peer))")
                     }
                     .dropDestination(for: URL.self) { urls, _ in
@@ -157,7 +162,16 @@ struct MenuBarView: View {
                         return !urls.isEmpty
                     }
                 }
+                if model.voice != nil || !model.ringing.isEmpty {
+                    Divider()
+                    if let conv = model.voice?.conv { VoiceBar(conv: conv, showTitle: true) }
+                    ForEach(model.ringing) { VoiceBar(conv: .direct($0.id), showTitle: true) }
+                }
                 Divider()
+                if model.voice?.casting != true {
+                    Button("Broadcast to \(model.title(.flat))") { model.broadcast(.flat) }.buttonStyle(.plain)
+                        .disabled(!model.canVoice(.flat))
+                }
                 Button("Open \(model.title(.flat))") { model.open(.flat) }.buttonStyle(.plain)
             }
         }
@@ -176,6 +190,7 @@ struct SettingsView: View {
             Toggle("Message Sounds", isOn: $model.soundsOn)
             Toggle("Show mini chat for new messages", isOn: $model.miniChatOn)
             Toggle("Hide Dock icon when closed", isOn: $model.hideDockWhenClosed)
+            LabeledContent("Voice mute shortcut") { ShortcutRecorder() }
             Toggle("Open at login", isOn: Binding(get: { model.loginItemStatus != .notRegistered && model.loginItemStatus != .notFound },
                                                   set: { model.setOpenAtLogin($0) }))
             if model.loginItemStatus == .requiresApproval {

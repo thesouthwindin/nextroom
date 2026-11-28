@@ -40,6 +40,8 @@ struct Peer: Identifiable, Equatable {
     var name: String
     var color: Int
     var sessionID: String
+    /// Hello protocol version; voice frames go only to peers at 2 or later (older builds close on unknown frames).
+    var version = 1
     var shortID: String { String(id.prefix(4)).uppercased() }
 }
 

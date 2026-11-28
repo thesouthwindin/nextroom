@@ -5,6 +5,10 @@ import Foundation
 ///   --test-auto-send PATH    offer PATH to the first peer that comes online
 ///   --test-auto-send-to NAME only offer it to a peer with this display name
 ///   --test-chat-burst        once an offer is accepted, send 100 direct messages, 30 ms apart
+///   --test-voice             join the space's voice room when the first peer comes online (no explainer alert)
+///   --test-voice-unmute      and unmute straight away
+///   --test-voice-cast        broadcast to the space when the first peer comes online
+///   --test-voice-call        call the first peer that comes online, 1:1
 enum TestSeams {
     static let args = CommandLine.arguments
     static var autoAccept: Bool { args.contains("--test-auto-accept") }
@@ -16,10 +20,17 @@ enum TestSeams {
         args.firstIndex(of: "--test-auto-send-to").flatMap { $0 + 1 < args.count ? args[$0 + 1] : nil }
     }
     static var autoSent = false
+    static var voice: Bool { args.contains("--test-voice") }
+    static var voiceUnmute: Bool { args.contains("--test-voice-unmute") }
+    static var voiceCast: Bool { args.contains("--test-voice-cast") }
+    static var voiceCall: Bool { args.contains("--test-voice-call") }
 }
 
 extension AppModel {
     func testSeamPeerOnline(_ peerID: String) {
+        if TestSeams.voiceCall, voice == nil { DispatchQueue.main.asyncAfter(deadline: .now() + 1) { self.joinVoice(.direct(peerID)) } }
+        if TestSeams.voiceCast, voice == nil { DispatchQueue.main.asyncAfter(deadline: .now() + 1) { self.broadcast(.flat) } }
+        if TestSeams.voice, voice == nil { DispatchQueue.main.asyncAfter(deadline: .now() + 1) { self.joinVoice(.flat) } }
         guard let path = TestSeams.autoSendPath, !TestSeams.autoSent,
               TestSeams.autoSendTo == nil || known[peerID]?.name == TestSeams.autoSendTo else { return }
         TestSeams.autoSent = true

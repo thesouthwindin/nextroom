@@ -10,6 +10,23 @@ mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp .build/release/Nextroom "$APP/Contents/MacOS/"
 cp Resources/Info.plist "$APP/Contents/"
 cp Resources/Sounds/*.wav Resources/AppIcon.icns Resources/MenuBarIcon.png "$APP/Contents/Resources/"
+# macOS 26 notifications take the icon from a compiled asset catalog (CFBundleIconName), not the .icns.
+ICONS=$(mktemp -d)
+mkdir -p "$ICONS/Assets.xcassets/AppIcon.appiconset"
+iconutil -c iconset Resources/AppIcon.icns -o "$ICONS/AppIcon.iconset"
+cp "$ICONS"/AppIcon.iconset/*.png "$ICONS/Assets.xcassets/AppIcon.appiconset/"
+{
+  echo '{"images":['
+  sep=""
+  for s in 16 32 128 256 512; do for k in 1 2; do
+    if [[ $k == 2 ]]; then f="icon_${s}x${s}@2x.png"; else f="icon_${s}x${s}.png"; fi
+    printf '%s{"idiom":"mac","size":"%sx%s","scale":"%sx","filename":"%s"}' "$sep" $s $s $k "$f"; sep=","
+  done; done
+  echo '],"info":{"version":1,"author":"xcode"}}'
+} > "$ICONS/Assets.xcassets/AppIcon.appiconset/Contents.json"
+xcrun actool "$ICONS/Assets.xcassets" --compile "$APP/Contents/Resources" --platform macosx \
+  --minimum-deployment-target 26.0 --app-icon AppIcon --output-partial-info-plist "$ICONS/partial.plist" >/dev/null
+rm -rf "$ICONS"
 # A stable local identity keeps Keychain access across rebuilds; falls back to ad-hoc without it.
 SIGN_ID="-"
 security find-identity -p codesigning | grep -q '"Nextroom Dev"' && SIGN_ID="Nextroom Dev"

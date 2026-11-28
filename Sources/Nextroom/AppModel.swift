@@ -68,6 +68,12 @@ final class AppModel {
     @ObservationIgnored var speedSinks: [UUID: SpeedSink] = [:]
     /// The conversation shown in the mini chat panel, if it is open.
     var miniConv: Conv?
+    /// The call this Mac is in, and which room each peer is in (as seen from here: .flat or .direct(peer)).
+    var voice: VoiceState?
+    var voiceIn: [String: Conv] = [:]
+    @ObservationIgnored var voicePorts: [String: UInt16] = [:]
+    @ObservationIgnored var voicePort: UInt16?
+    @ObservationIgnored var voiceEngine: VoiceEngine?
     @ObservationIgnored let journals: JournalStore
 
     init() {
@@ -144,6 +150,7 @@ final class AppModel {
 
     /// Quit, Go Offline, sleep or loss of LAN: drop links and clear all chat state.
     func endSession() {
+        leaveVoice()
         heartbeat?.invalidate(); heartbeat = nil
         listener?.cancel(); listener = nil
         browser?.cancel(); browser = nil
@@ -151,7 +158,7 @@ final class AppModel {
         links = [:]; pending = [:]
         all.forEach { $0.close() }
         listed = [:]; backoff = [:]; seen = []
-        messages = [:]; unread = [:]; drafts = [:]; known = [:]
+        messages = [:]; unread = [:]; drafts = [:]; known = [:]; voiceIn = [:]; voicePorts = [:]
         pauseAllJobs("Paused while offline.")
         MiniChat.close()
         online = false

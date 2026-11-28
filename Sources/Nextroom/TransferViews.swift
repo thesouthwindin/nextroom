@@ -215,7 +215,7 @@ struct JobProgress: View {
 
     private var speed: String {
         guard job.rate > 0 else { return job.via }
-        let mbps = String(format: "%.0f MB/s", job.rate / 1_000_000)
+        let mbps = String(format: "%.0f Mbps", job.rate * 8 / 1_000_000)
         let left = Double(job.total - job.done) / job.rate
         let eta = Duration.seconds(left).formatted(.units(allowed: [.hours, .minutes, .seconds], width: .abbreviated, maximumUnitCount: 2))
         return ([mbps, job.via, "\(eta) left"].filter { !$0.isEmpty }).joined(separator: " · ")

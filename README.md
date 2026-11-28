@@ -29,6 +29,10 @@ Built by **Amal Manoj**. Free for everyone to use and build. Not for resale (see
 - **Finds people nearby on its own.** Bonjour discovery on the local network. Nothing to set up.
 - **Room chat and direct chat.** Delivery receipts ("Delivered to 2 of 3"), retry, unread counts.
   Messages live in memory only and are gone when you quit.
+- **Voice for game night.** A voice room in the room chat, 1:1 calls, and *Broadcast* to talk to
+  everyone at once without them answering. Opus audio with Apple's echo cancellation, Mac to Mac.
+  You join muted, the microphone is off whenever you're muted, and a global mute shortcut
+  (⌃⌥M) works over full-screen games.
 - **Sends anything, any size.** Drop files or folders on a person, a chat, or the menu bar icon, or
   right-click in Finder › *Share with Nextroom*.
 - **Keeps projects intact.** Folder structure, empty folders, Finder tags, extended attributes,
@@ -38,14 +42,14 @@ Built by **Amal Manoj**. Free for everyone to use and build. Not for resale (see
   stopped, even after a restart.
 - **Fast.** Several connections at once on Ethernet and through the router, LZ4 compression for
   data that shrinks, and a direct Mac-to-Mac Wi-Fi link (the kind AirDrop uses) when that's quicker.
-  A built-in speed test shows what your network can carry.
+  A built-in speed test shows what your network can carry, in Mbps.
 - **Stays out of the way.** Lives in the menu bar when its window is closed, pops a mini chat for
   new messages, plays gentle sounds, can start at login.
 
 ## Private by design
 
 - Everything stays on your local network. There is no Nextroom server and no analytics.
-- Every connection is mutual **TLS 1.3**. Each Mac has its own key; the first time two Macs meet,
+- Every connection is mutual **TLS 1.3** (voice uses DTLS with the same keys). Each Mac has its own key; the first time two Macs meet,
   each pins the other's key, and you're warned if it ever changes.
 - Chat history is never written to disk.
 
@@ -58,6 +62,7 @@ Built by **Amal Manoj**. Free for everyone to use and build. Not for resale (see
    because Nextroom isn't notarized by Apple. Open **System Settings › Privacy & Security**, scroll
    down and click **Open Anyway** next to the Nextroom message. You only do this once per version.
 4. Allow **Local Network** access when asked; that's how Nextroom finds the other Macs.
+   For voice, allow the **Microphone** the first time you unmute.
 
 Requires **macOS 26** or later. Everyone you want to reach needs Nextroom running on the same network.
 

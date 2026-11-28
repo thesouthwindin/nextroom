@@ -22,6 +22,9 @@ enum Frame: Codable, Equatable {
     case speedAsk(id: UUID, direct: Bool)
     /// Peer -> asker: the sink is listening on `port` (and advertised as `id` when direct).
     case speedReady(id: UUID, port: UInt16)
+    /// Voice (protocol 2+): room is "flat" or "direct" (a 1:1 call on this link); port is the sender's DTLS listener.
+    case voiceJoin(room: String, port: UInt16)
+    case voiceLeave(room: String)
 }
 
 enum WireError: Error { case tooLarge }
@@ -29,7 +32,7 @@ enum WireError: Error { case tooLarge }
 /// Versioned, length-prefixed frames: [version:1][length:4 big-endian][JSON].
 enum Wire {
     static let version: UInt8 = 1
-    static let protocolVersion = 1
+    static let protocolVersion = 2 // 2: voice frames
     static let maxFrame = 16 * 1024
     static let maxText = 8 * 1024
     static let headerSize = 5

@@ -8,20 +8,32 @@ extension AppModel {
 
     /// Mutual TLS 1.3 with this install's identity. Both ends must present a certificate.
     var parameters: NWParameters {
+        let tcp = NWProtocolTCP.Options()
+        tcp.noDelay = true // small chat frames and flow-control acks must not wait for Nagle coalescing
+        let params = NWParameters(tls: tlsOptions(), tcp: tcp)
+        params.includePeerToPeer = false // route through the discovered LAN, not AWDL
+        return params
+    }
+
+    /// Voice: the same mutual auth over UDP (DTLS 1.2 is the newest Network.framework offers).
+    var voiceParameters: NWParameters {
+        let params = NWParameters(dtls: tlsOptions(dtls: true), udp: NWProtocolUDP.Options())
+        params.includePeerToPeer = false
+        params.serviceClass = .interactiveVoice
+        return params
+    }
+
+    func tlsOptions(dtls: Bool = false) -> NWProtocolTLS.Options {
         let tls = NWProtocolTLS.Options()
         let sec = tls.securityProtocolOptions
         if let identity, let secIdentity = sec_identity_create(identity) {
             sec_protocol_options_set_local_identity(sec, secIdentity)
         }
-        sec_protocol_options_set_min_tls_protocol_version(sec, .TLSv13)
+        sec_protocol_options_set_min_tls_protocol_version(sec, dtls ? .DTLSv12 : .TLSv13)
         sec_protocol_options_set_peer_authentication_required(sec, true)
         // Self-signed certs: TLS proves the peer holds the key; trust is the pin checked at hello.
         sec_protocol_options_set_verify_block(sec, { _, _, complete in complete(true) }, .main)
-        let tcp = NWProtocolTCP.Options()
-        tcp.noDelay = true // small chat frames and flow-control acks must not wait for Nagle coalescing
-        let params = NWParameters(tls: tls, tcp: tcp)
-        params.includePeerToPeer = false // route through the discovered LAN, not AWDL
-        return params
+        return tls
     }
 
     func startSession() {
@@ -133,7 +145,7 @@ extension AppModel {
     private func closed(_ link: Link) {
         pending[ObjectIdentifier(link)] = nil
         let id = link.peer?.id ?? link.expectedID
-        if let id, links[id] === link { links[id] = nil }
+        if let id, links[id] === link { links[id] = nil; voicePeerGone(id) }
         if let id, installID < id, online {
             let attempts = (backoff[id]?.attempts ?? 0) + 1
             backoff[id] = (attempts, Date().addingTimeInterval(min(30, pow(2, Double(attempts - 1)))))
@@ -153,8 +165,8 @@ extension AppModel {
     // MARK: Frames
 
     private func received(_ frame: Frame, on link: Link) {
-        if case .hello(let id, let name, let color, let session, _) = frame {
-            return hello(link, id: id, name: name, color: color, session: session)
+        if case .hello(let id, let name, let color, let session, let version) = frame {
+            return hello(link, id: id, name: name, color: color, session: session, version: version)
         }
         guard let peer = link.peer, links[peer.id] === link else { return link.close() } // hello first
         switch frame {
@@ -183,10 +195,14 @@ extension AppModel {
             openSpeedSink(id: id, direct: direct, for: peer.id, on: link)
         case .speedReady(let id, let port):
             speedSinkReady(id: id, port: port, from: peer.id)
+        case .voiceJoin(let room, let port):
+            voiceJoined(room: room, port: port, from: peer)
+        case .voiceLeave(let room):
+            voiceLeft(room: room, from: peer)
         }
     }
 
-    private func hello(_ link: Link, id: String, name: String, color: Int, session: String) {
+    private func hello(_ link: Link, id: String, name: String, color: Int, session: String, version: Int) {
         guard link.peer == nil, id != installID, Profile.isValid(name),
               link.expectedID == nil || link.expectedID == id else { return link.close() }
         if let existing = links[id] {
@@ -202,13 +218,14 @@ extension AppModel {
             return link.close()
         }
         if pins[id] == nil { pins[id] = key }
-        let peer = Peer(id: id, name: Profile.clean(name), color: color, sessionID: session)
+        let peer = Peer(id: id, name: Profile.clean(name), color: color, sessionID: session, version: version)
         link.peer = peer
         pending[ObjectIdentifier(link)] = nil
         links[id] = link
         known[id] = peer
         backoff[id] = nil
         resumePaused(for: id) // reconnect to the pinned peer and request missing ranges only
+        voiceLinkUp(link)
         testSeamPeerOnline(id)
     }
 }

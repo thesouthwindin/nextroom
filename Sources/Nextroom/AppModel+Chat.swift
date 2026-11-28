@@ -131,7 +131,23 @@ extension AppModel {
         content.body = title
         content.userInfo = ["conv": key]
         content.sound = soundsOn ? UNNotificationSound(named: UNNotificationSoundName("notification.wav")) : nil
+        // macOS 26 leaves the banner's app-icon slot blank for this app, so show the logo as an attachment.
+        // The system moves the file into its own store, so each notice gets a fresh copy.
+        let url = FileManager.default.temporaryDirectory.appending(path: "\(id.uuidString).png")
+        if let png = Self.noticeIcon, (try? png.write(to: url)) != nil,
+           let icon = try? UNNotificationAttachment(identifier: "icon", url: url) {
+            content.attachments = [icon]
+        }
         let request = UNNotificationRequest(identifier: id.uuidString, content: content, trigger: nil)
         UNUserNotificationCenter.current().add(request)
     }
+
+    /// The app icon at 128 px as PNG, for notification attachments.
+    static let noticeIcon: Data? = {
+        guard let icon = NSApp.applicationIconImage else { return nil }
+        let size = NSSize(width: 128, height: 128)
+        let small = NSImage(size: size, flipped: false) { icon.draw(in: $0); return true }
+        guard let tiff = small.tiffRepresentation else { return nil }
+        return NSBitmapImageRep(data: tiff)?.representation(using: .png, properties: [:])
+    }()
 }
