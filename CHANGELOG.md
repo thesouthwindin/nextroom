@@ -3,6 +3,14 @@
 Each release has a version (what people see, e.g. 1.2.0) and a build number that goes up by one
 with every release and is never reused. Both are in `Resources/Info.plist`; `./release.sh` sets them.
 
+## 1.3.1
+
+Much lower CPU and battery use.
+
+- Fixed the chat view redrawing itself nonstop while idle, which kept the CPU busy (around 55%)
+  with a chat open. Idle use is now close to zero.
+- A thin line separates the toolbar from the chat again.
+
 ## 1.3.0
 
 Smooth voice, profile photos, microphone choice.

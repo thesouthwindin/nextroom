@@ -15,6 +15,7 @@ struct ChatView: View {
 
     var body: some View {
         VStack(spacing: 0) {
+            Divider() // toolbar shares the chat colour and has no edge effect, so mark its edge
             VoiceBar(conv: conv).padding(.horizontal, 12).padding(.top, 6)
             if model.localNetworkDenied {
                 DeniedView()
@@ -162,7 +163,9 @@ struct Transcript: View {
         let items = model.transcript(conv)
         let lastOutgoing = items.last(where: { $0.message?.outgoing == true })?.id
         ScrollView {
-            LazyVStack(alignment: .leading, spacing: 6) {
+            // Not Lazy: estimated row heights + bottom anchor made layout loop forever (~55% CPU idle).
+            // shortcut: lays out the whole history; switch to paging if chats reach thousands of messages.
+            VStack(alignment: .leading, spacing: 6) {
                 ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
                     switch item {
                     case .message(let message):
@@ -175,10 +178,10 @@ struct Transcript: View {
                     }
                 }
             }
+            .frame(maxWidth: .infinity, alignment: .leading) // VStack hugs its content; LazyVStack filled the width
             .padding(padding)
         }
         .defaultScrollAnchor(.bottom)
-        .defaultScrollAnchor(.bottom, for: .sizeChanges)
         .scrollEdgeEffectHidden(true, for: .top)
     }
 }
