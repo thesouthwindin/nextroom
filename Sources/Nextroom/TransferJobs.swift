@@ -89,7 +89,8 @@ extension AppModel {
                                         parameters: params, tops: tops, token: token,
                                         expectedKey: pins[journal.peerID],
                                         // Measured 2026-11-28: direct Wi-Fi fell from 18 to 7-11 MB/s with 8 lanes.
-                                        laneCount: direct ? 1 : TransferWire.lanes) { [weak self] state in
+                                        laneCount: direct ? 1 : TransferWire.lanes,
+                                        connectTimeout: direct ? 5 : 20) { [weak self] state in
                 guard let self else { return }
                 let neverConnected = made?.didRun == false // read before engineEnded releases the sender
                 engineEnded(journal.id, state)

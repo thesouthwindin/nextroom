@@ -3,6 +3,18 @@
 Each release has a version (what people see, e.g. 1.2.0) and a build number that goes up by one
 with every release and is never reused. Both are in `Resources/Info.plist`; `./release.sh` sets them.
 
+## 1.3.2
+
+Reliable file transfers, and your call stays in view.
+
+- Fixed transfers that could sit on "Connecting" forever. If the direct Mac-to-Mac Wi-Fi link
+  doesn't connect within a few seconds, the transfer now switches to the normal network, and the
+  receiving Mac accepts that retry instead of waiting or pausing.
+- The call you're in now shows above every chat, with a button to jump back to it, and a green
+  waveform marks that chat in the sidebar.
+- The mini chat has Call and Broadcast buttons, so you can start either without opening the main
+  window, and it shows the call you're in.
+
 ## 1.3.1
 
 Much lower CPU and battery use.

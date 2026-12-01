@@ -16,7 +16,7 @@ struct ChatView: View {
     var body: some View {
         VStack(spacing: 0) {
             Divider() // toolbar shares the chat colour and has no edge effect, so mark its edge
-            VoiceBar(conv: conv).padding(.horizontal, 12).padding(.top, 6)
+            CallBars(conv: conv).padding(.horizontal, 12).padding(.top, 6)
             if model.localNetworkDenied {
                 DeniedView()
             } else {

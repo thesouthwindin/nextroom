@@ -67,7 +67,7 @@ struct Sidebar: View {
     var body: some View {
         @Bindable var model = model
         List(selection: $model.selection) {
-            Label(model.title(.flat), systemImage: "person.2.fill")
+            Label { HStack { Text(model.title(.flat)); InCallMark(conv: .flat) } } icon: { Image(systemName: "person.2.fill") }
                 .badge(model.unread[.flat] ?? 0)
                 .tag(Conv.flat)
             Section("People nearby") {
@@ -94,6 +94,7 @@ struct PersonRow: View {
         HStack(spacing: 8) {
             AvatarView(name: peer.name, color: peer.color, id: peer.id, size: 24, online: online)
             Text(model.displayName(peer)).lineLimit(1)
+            InCallMark(conv: .direct(peer.id))
         }
         .badge(unread)
         .dropDestination(for: URL.self) { urls, _ in
@@ -103,6 +104,18 @@ struct PersonRow: View {
         }
         .accessibilityElement(children: .combine)
         .accessibilityLabel("\(model.displayName(peer)), \(online ? "Online" : "Offline")\(unread > 0 ? ", \(unread) unread" : "")")
+    }
+}
+
+/// Green waveform on the sidebar row of the conversation you're in a call with.
+struct InCallMark: View {
+    @Environment(AppModel.self) private var model
+    let conv: Conv
+
+    var body: some View {
+        if model.voice?.conv == conv {
+            Image(systemName: "waveform").foregroundStyle(Palette.online).accessibilityLabel("In a call")
+        }
     }
 }
 

@@ -111,13 +111,16 @@ final class TransferSender {
     private var _stopped = false
     private var stopped: Bool { lock.withLock { _stopped } }
     private(set) var didRun = false
+    private let connectTimeout: Double
     private var resumePoint: (cursor: Int, offset: Int64)?
 
     /// `tops` are already resolved and being accessed; the sender stops accessing them when it ends.
     init(job: TransferJob, journal: JobJournal, store: JournalStore, endpoint: NWEndpoint, parameters: NWParameters,
-         tops: [URL], token: String, expectedKey: String?, laneCount: Int, onEnd: @escaping (JobState) -> Void) {
+         tops: [URL], token: String, expectedKey: String?, laneCount: Int, connectTimeout: Double,
+         onEnd: @escaping (JobState) -> Void) {
         reporter = Reporter(job)
         self.laneCount = laneCount
+        self.connectTimeout = connectTimeout
         self.journal = journal
         self.store = store
         self.tops = tops
@@ -153,6 +156,12 @@ final class TransferSender {
             }
         }
         connection.start(queue: netQueue)
+        // NWConnection can sit in .preparing/.waiting forever (often on awdl): that was the endless "Connecting".
+        netQueue.asyncAfter(deadline: .now() + connectTimeout) { [weak self] in
+            guard let self, !didRun else { return }
+            Metrics.log.notice("send-connect-timeout")
+            finish(.paused("Couldn’t connect to the other Mac."))
+        }
     }
 
     /// An extra lane joins once it proves the same identity. One that never connects is skipped;
@@ -446,7 +455,7 @@ final class TransferReceiver {
             listener.start(queue: queue)
             self.listener = listener
             queue.asyncAfter(deadline: .now() + 60) { [weak self] in
-                if self?.connection == nil { self?.end(.paused("The other Mac didn’t connect.")) }
+                if self?.authenticated == false { self?.end(.paused("The other Mac didn’t connect.")) }
             }
         } catch {
             queue.async { self.end(.paused("The destination folder isn’t available.")) }
@@ -481,14 +490,33 @@ final class TransferReceiver {
                     TransferWire.readLoop(incoming, onFrame: { [weak self] kind, payload in
                         self?.queue.async { self?.arrive(kind, payload) }
                         return self != nil
-                    }, onEnd: { [weak self] in self?.queue.async { self?.end(.paused("Connection lost.")) } })
+                    }, onEnd: { [weak self] in self?.queue.async { self?.mainLost(incoming) } })
                 case .failed:
-                    self.end(.paused("Connection lost."))
+                    self.mainLost(incoming)
                 default: break
                 }
             }
         }
         incoming.start(queue: netQueue)
+    }
+
+    /// Runs on `queue`. Before hello, a dead lane 0 is usually the sender's direct (awdl) try that it gave up on;
+    /// keep listening for its retry through the router instead of pausing.
+    private func mainLost(_ lost: NWConnection) {
+        guard lost === connection else { return }
+        if authenticated { return end(.paused("Connection lost.")) }
+        connection = nil
+    }
+
+    /// Runs on `queue`. A hello on what looked like an extra lane: the old lane 0 stalled and the sender came back
+    /// by another route, so this connection becomes lane 0.
+    private func promote(_ incoming: NWConnection, hello: Data) {
+        guard !finished, !authenticated else { return incoming.cancel() }
+        let old = connection
+        connection = incoming
+        old?.cancel()
+        reporter.via(incoming)
+        arrive(.hello, hello)
     }
 
     private func adoptLane(_ incoming: NWConnection) {
@@ -507,6 +535,11 @@ final class TransferReceiver {
                 TransferWire.readLoop(incoming, onFrame: { [weak self] kind, payload in
                     guard let self else { return false }
                     if !joined { // the token proves this lane belongs to this transfer
+                        if kind == .hello {
+                            joined = true
+                            queue.async { self.promote(incoming, hello: payload) }
+                            return true
+                        }
                         guard kind == .join, String(decoding: payload, as: UTF8.self) == token else {
                             incoming.cancel(); return false
                         }

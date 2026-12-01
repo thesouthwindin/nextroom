@@ -61,6 +61,7 @@ struct MiniChatView: View {
                     }
                     Text(model.title(conv)).font(.system(size: 13, weight: .semibold)).lineLimit(1)
                     Spacer()
+                    VoiceButtons(conv: conv)
                     Button { model.open(conv) } label: { Image(systemName: "arrow.up.left.and.arrow.down.right") }
                         .help("Open in Nextroom").accessibilityLabel("Open in Nextroom")
                     Button { MiniChat.close() } label: { Image(systemName: "xmark") }
@@ -72,6 +73,7 @@ struct MiniChatView: View {
                 .padding(.top, 10)
                 .padding(.bottom, 6)
                 Divider()
+                CallBars(conv: conv).padding(.horizontal, 8).padding(.top, 6)
                 VStack(spacing: 0) {
                     Transcript(conv: conv, padding: 10).id(conv)
                     Composer(conv: conv, focused: $focused)

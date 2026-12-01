@@ -20,6 +20,10 @@ struct VoiceBar: View {
                 Image(systemName: "waveform").foregroundStyle(joined ? Palette.online : Palette.accent).accessibilityHidden(true)
                 Text(status(members, joined: joined)).lineLimit(1).truncationMode(.tail)
                 Spacer(minLength: 4)
+                if showTitle, joined {
+                    Button { model.open(conv) } label: { Image(systemName: "arrow.up.forward") }
+                        .help("Go to this call").accessibilityLabel("Go to this call")
+                }
                 if joined {
                     let muted = model.voice?.muted ?? true
                     Button { model.toggleMute() } label: {
@@ -61,10 +65,43 @@ struct VoiceBar: View {
         if let peerID {
             let name = model.known[peerID].map(model.displayName) ?? "Someone"
             if !joined { return "\(name) is calling" }
-            return prefix + (members.isEmpty ? "Calling \(name)…" : "In a call")
+            return members.isEmpty ? "Calling \(name)…" : "In a call with \(name)" // the name already says which chat
         }
         if joined { return prefix + (names.isEmpty ? "Voice: just you" : "Voice: you, " + names.joined(separator: ", ")) }
         return prefix + "Voice: " + names.joined(separator: ", ")
+    }
+}
+
+/// The call you're in stays visible in every chat (with a button back to it), above this chat's own voice bar.
+struct CallBars: View {
+    @Environment(AppModel.self) private var model
+    let conv: Conv
+
+    var body: some View {
+        VStack(spacing: 4) {
+            if let call = model.voice?.conv, call != conv { VoiceBar(conv: call, showTitle: true) }
+            VoiceBar(conv: conv)
+        }
+    }
+}
+
+/// Call (or Join Voice) and Broadcast, for the mini chat header; the main window has the same in its toolbar.
+struct VoiceButtons: View {
+    @Environment(AppModel.self) private var model
+    let conv: Conv
+
+    var body: some View {
+        let direct = if case .direct = conv { true } else { false }
+        if model.voice?.conv != conv {
+            Button { model.joinVoice(conv) } label: { Image(systemName: direct ? "phone" : "waveform") }
+                .disabled(!model.canVoice(conv))
+                .help(direct ? "Call" : "Join Voice").accessibilityLabel(direct ? "Call" : "Join Voice")
+        }
+        if model.voice?.conv != conv || model.voice?.casting == false {
+            Button { model.broadcast(conv) } label: { Image(systemName: "megaphone") }
+                .disabled(!model.canVoice(conv))
+                .help("Broadcast: talk now, they hear you without answering").accessibilityLabel("Broadcast")
+        }
     }
 }
 
