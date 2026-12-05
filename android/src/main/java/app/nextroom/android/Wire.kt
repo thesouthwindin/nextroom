@@ -40,6 +40,7 @@ object Wire {
     const val PROTOCOL = 1
     const val MAX_FRAME = 16 * 1024
     const val MAX_TEXT = 8 * 1024
+    const val MAX_OFFER_NAMES = 10 // the Mac's Wire.maxOfferNames
 
     fun encode(frame: Frame): ByteArray {
         val body = json(frame).toString().toByteArray()

@@ -34,12 +34,16 @@ import javax.net.ssl.SSLServerSocket
 import javax.net.ssl.SSLSocket
 import kotlin.concurrent.thread
 
-/** An offer shown in the chat. Main thread only. */
-class IncomingTransfer(val offer: Frame.Offer, val peerId: String) {
-    /** null until Accept or Decline. */
+/** An offer shown in the chat, either way. `entries` is what an outgoing offer sends. Main thread only. */
+class FileTransfer(val offer: Frame.Offer, val peerId: String, val outgoing: Boolean = false, val entries: List<SendEntry> = emptyList()) {
+    /** null until Accept or Decline; an outgoing offer starts at WAITING. */
     var status by mutableStateOf<String?>(null)
     var active by mutableStateOf(false)
     var done by mutableLongStateOf(0L)
+    /** Progress and the end (true), for the job's notification. */
+    var watcher: ((done: Long, ended: Boolean) -> Unit)? = null
+
+    companion object { const val WAITING = "Waiting to be accepted" }
 }
 
 /**
@@ -47,13 +51,11 @@ class IncomingTransfer(val offer: Frame.Offer, val peerId: String) {
  * lane 0 opens with hello and the token, up to 7 more lanes with join. Every lane thread hands its frames to one
  * ReceiveStream under `lock`. No resume yet: a lost connection ends the transfer and deletes what arrived.
  */
-class Receiver(private val node: Node, private val t: IncomingTransfer, peerName: String,
-               private val expectedKey: String, context: Context) {
+class Receiver(private val node: Node, private val t: FileTransfer, peerName: String,
+               private val expectedKey: String, context: Context) : Running {
     val token = UUID.randomUUID().toString().uppercase() + UUID.randomUUID().toString().uppercase()
     private val lock = Any()
     private val stream = ReceiveStream(token, t.offer.itemCount, peerName, MediaSaver(context.contentResolver), ::reply)
-    /** Main thread: progress and the end (true), for the job's notification. */
-    var watcher: ((done: Long, ended: Boolean) -> Unit)? = null
     private val sockets = ArrayList<java.io.Closeable>()
     private var main: SSLSocket? = null
     private var finished = false
@@ -126,7 +128,7 @@ class Receiver(private val node: Node, private val t: IncomingTransfer, peerName
                     if (now - lastReport > 250) {
                         lastReport = now
                         val done = stream.received
-                        node.post { t.done = done; watcher?.invoke(done, false) }
+                        node.post { t.done = done; t.watcher?.invoke(done, false) }
                     }
                 }
             }
@@ -148,7 +150,7 @@ class Receiver(private val node: Node, private val t: IncomingTransfer, peerName
     }
 
     /** From the UI or the Mac's offerCancel. */
-    fun cancel() {
+    override fun cancel() {
         thread { synchronized(lock) { if (!finished) runCatching { reply(TKind.CANCEL, ByteArray(0)) }; end("Cancelled") } }
     }
 
@@ -168,8 +170,8 @@ class Receiver(private val node: Node, private val t: IncomingTransfer, peerName
             t.done = done
             t.active = false
             t.status = reason ?: "Saved to Downloads/Nextroom"
-            node.receiverEnded(t.offer.id)
-            watcher?.invoke(done, true)
+            node.transferEnded(t.offer.id)
+            t.watcher?.invoke(done, true)
         }
     }
 }
@@ -224,26 +226,26 @@ class MediaSaver(private val resolver: ContentResolver) : Saver {
 }
 
 /**
- * Android 14+ user-initiated data transfer job (like Blip): keeps the process and its network alive while a receive runs,
- * with the notification the system requires. The Receiver does the work; the job only lasts as long as it does.
+ * Android 14+ user-initiated data transfer job (like Blip): keeps the process and its network alive while a receive or send
+ * runs, with the notification the system requires. The Receiver or Sender does the work; the job only lasts as long as it does.
  */
 class TransferJob : JobService() {
     override fun onStartJob(params: JobParameters): Boolean {
         val id = params.extras.getString("id")?.let(UUID::fromString) ?: return false
-        val (receiver, t) = (application as NextroomApp).node.receiving(id) ?: return false // already over
+        val t = (application as NextroomApp).node.running(id) ?: return false // already over
         val manager = getSystemService(NotificationManager::class.java)
         manager.createNotificationChannel(NotificationChannel("transfers", "Transfers", NotificationManager.IMPORTANCE_LOW))
         val title = t.offer.names.first() + if (t.offer.names.size > 1) " and ${t.offer.names.size - 1} more" else ""
         fun notice(done: Long) = Notification.Builder(this, "transfers")
-            .setSmallIcon(android.R.drawable.stat_sys_download)
-            .setContentTitle("Receiving $title")
+            .setSmallIcon(if (t.outgoing) android.R.drawable.stat_sys_upload else android.R.drawable.stat_sys_download)
+            .setContentTitle("${if (t.outgoing) "Sending" else "Receiving"} $title")
             .setProgress(1000, if (t.offer.totalBytes > 0) (done * 1000 / t.offer.totalBytes).toInt() else 0, t.offer.totalBytes == 0L)
             .setOngoing(true)
             .build()
         val noticeId = id.hashCode()
         setNotification(params, noticeId, notice(0), JOB_END_NOTIFICATION_POLICY_REMOVE)
         var shown = 0L
-        receiver.watcher = { done, ended ->
+        t.watcher = { done, ended ->
             val now = SystemClock.elapsedRealtime()
             if (ended) jobFinished(params, false)
             else if (now - shown >= 1000) { shown = now; runCatching { manager.notify(noticeId, notice(done)) } } // the system caps update rates
@@ -253,13 +255,14 @@ class TransferJob : JobService() {
 
     /** The system or the user (Task Manager) stopped it: the transfer can't continue without resume. */
     override fun onStopJob(params: JobParameters): Boolean {
-        params.extras.getString("id")?.let(UUID::fromString)?.let { (application as NextroomApp).node.receiving(it)?.first?.cancel() }
+        val node = (application as NextroomApp).node
+        params.extras.getString("id")?.let(UUID::fromString)?.let(node::running)?.let(node::cancel)
         return false
     }
 
     companion object {
-        /** Call while the app is on screen (the Accept tap). */
-        fun schedule(context: Context, t: IncomingTransfer) {
+        /** Call while the app is on screen (the Accept tap, or the Mac's accept while the chat is online). */
+        fun schedule(context: Context, t: FileTransfer) {
             // shortcut: before Android 14 there is no job; a receive lasts only while the process does. Upgrade: dataSync foreground service.
             if (android.os.Build.VERSION.SDK_INT < 34) return
             val job = JobInfo.Builder(t.offer.id.hashCode(), ComponentName(context, TransferJob::class.java))

@@ -43,7 +43,7 @@ class Peer(val id: String, val name: String, val color: Int, val session: String
 /** conv is "flat" or the other person's install ID. */
 class ChatMessage(val id: UUID, val conv: String, val senderName: String, val senderColor: Int, val body: String,
                   val outgoing: Boolean, val recipients: Map<String, String> = emptyMap(),
-                  val transfer: IncomingTransfer? = null) {
+                  val transfer: FileTransfer? = null) {
     val acked = mutableStateListOf<String>()
     /** True once the five-second delivery window has passed. */
     var settled by mutableStateOf(false)
@@ -98,7 +98,9 @@ class Node(context: Context) {
     private val backoff = HashMap<String, Pair<Int, Long>>()
     private val seen = HashSet<UUID>()
     internal val tls by lazy { Identity.sslContext(installId) } // keystore work: touch off the main thread only
-    private val receivers = HashMap<UUID, Receiver>()
+    private val running = HashMap<UUID, Running>()
+    /** Offers made while that person's link was down (the folder picker's turn on screen drops links). */
+    private val unsent = HashSet<UUID>()
     private var server: SSLServerSocket? = null
     private var multicast: WifiManager.MulticastLock? = null
     private val nsd = app.getSystemService(NsdManager::class.java)
@@ -148,6 +150,8 @@ class Node(context: Context) {
 
     fun stop() {
         if (!online) return
+        // Chat links close below, so the Mac could never answer: withdraw offers it hasn't accepted.
+        messages.mapNotNull { it.transfer }.filter { it.outgoing && it.status == FileTransfer.WAITING }.forEach(::cancel)
         online = false
         main.removeCallbacks(heartbeat)
         registration?.let { runCatching { nsd.unregisterService(it) } }
@@ -298,6 +302,7 @@ class Node(context: Context) {
             is Frame.Msg -> incoming(frame, peer, link)
             is Frame.Ack -> acked(frame.id, peer.id)
             is Frame.Offer -> offered(frame, peer)
+            is Frame.OfferReply -> replied(frame, peer, link)
             is Frame.OfferCancel -> offerCancelled(frame.id, peer.id)
             // No resume journal yet: a paused transfer can't continue, so the Mac drops it (its own rule for unknown jobs).
             is Frame.ResumeAsk -> link.send(Frame.OfferCancel(frame.id))
@@ -331,6 +336,7 @@ class Node(context: Context) {
         known[f.id] = peer
         backoff.remove(f.id)
         Log.i(TAG, "online: ${peer.name} v${peer.version}")
+        for (m in messages) if (m.conv == f.id && unsent.remove(m.id)) m.transfer?.let { link.send(it.offer) }
     }
 
     /** The user confirmed the replacement key; the next hello from that install is accepted. */
@@ -394,39 +400,78 @@ class Node(context: Context) {
     private fun offered(f: Frame.Offer, peer: Peer) {
         // The Mac's receivedOffer checks.
         if (f.names.isEmpty() || f.itemCount < f.names.size || f.totalBytes < 0 || messages.any { it.id == f.id }) return
-        val t = IncomingTransfer(f.copy(names = f.names.map { it.replace('/', ':') }), peer.id)
+        val t = FileTransfer(f.copy(names = f.names.map { it.replace('/', ':') }), peer.id)
         messages += ChatMessage(f.id, peer.id, peer.name, peer.color, "", false, transfer = t)
         if (showing != peer.id) { unread[peer.id] = (unread[peer.id] ?: 0) + 1; notify(peer.id, "Incoming files in Nextroom") }
     }
 
-    fun accept(t: IncomingTransfer) {
+    fun accept(t: FileTransfer) {
         val key = pins.getString(t.peerId, null)
         if (t.peerId !in links || key == null) return run { t.status = "Not connected" }
         val r = Receiver(this, t, known[t.peerId]?.name ?: "Mac", key, app)
-        receivers[t.offer.id] = r
+        running[t.offer.id] = r
         t.status = "Receiving"
         t.active = true
         r.start { port -> links[t.peerId]?.send(Frame.OfferReply(t.offer.id, true, port, r.token)) ?: r.cancel() }
         TransferJob.schedule(app, t)
     }
 
-    /** A receive still running, for its job. */
-    fun receiving(id: UUID): Pair<Receiver, IncomingTransfer>? =
-        receivers[id]?.let { r -> messages.firstOrNull { it.id == id }?.transfer?.let { r to it } }
+    /** A receive or send still running, for its job. */
+    fun running(id: UUID): FileTransfer? = if (id in running) messages.firstOrNull { it.id == id }?.transfer else null
 
-    fun decline(t: IncomingTransfer) {
+    fun decline(t: FileTransfer) {
         links[t.peerId]?.send(Frame.OfferReply(t.offer.id, false, null, null))
         t.status = "Declined"
     }
 
-    fun cancel(t: IncomingTransfer) { receivers[t.offer.id]?.cancel() }
+    fun cancel(t: FileTransfer) {
+        running[t.offer.id]?.cancel() ?: run {
+            if (!t.outgoing || t.status != FileTransfer.WAITING) return
+            if (!unsent.remove(t.offer.id)) links[t.peerId]?.send(Frame.OfferCancel(t.offer.id))
+            t.active = false
+            t.status = "Cancelled"
+        }
+    }
+
+    /** Offers files to one person (never the flat chat), like the Mac's offer(_:summary:to:). False if they're unknown. */
+    fun sendFiles(peerId: String, entries: List<SendEntry>): Boolean {
+        if (peerId !in known) return false
+        val tops = entries.filter { '/' !in it.p }.map { it.p }
+        if (tops.isEmpty()) return true
+        val f = Frame.Offer(UUID.randomUUID(), tops.take(Wire.MAX_OFFER_NAMES).map { it.take(255) }, tops.size, entries.sumOf { it.s })
+        val t = FileTransfer(f, peerId, outgoing = true, entries = entries).apply { status = FileTransfer.WAITING; active = true }
+        messages += ChatMessage(f.id, peerId, name, color, "", true, transfer = t)
+        links[peerId]?.send(f) ?: unsent.add(f.id)
+        return true
+    }
+
+    /** The Mac's answer to our offer (Mac: receivedReply). Online means on screen, so the job can be scheduled. */
+    private fun replied(f: Frame.OfferReply, peer: Peer, link: Link) {
+        val t = messages.firstOrNull { it.id == f.id && it.conv == peer.id && it.outgoing }?.transfer ?: return
+        if (t.status != FileTransfer.WAITING) return
+        val key = pins.getString(peer.id, null)
+        val host = link.address
+        if (!f.accepted || f.port == null || f.token == null || key == null || host == null) {
+            t.active = false
+            t.status = if (f.accepted) "Couldn’t connect" else "Declined"
+            return
+        }
+        Log.i(TAG, "offer accepted: ${host.hostAddress} port ${f.port}")
+        t.status = "Sending"
+        val s = Sender(this, t, host, f.port, f.token, key, app)
+        running[f.id] = s
+        s.start()
+        TransferJob.schedule(app, t)
+    }
 
     private fun offerCancelled(id: UUID, peerId: String) {
         val t = messages.firstOrNull { it.id == id && it.conv == peerId }?.transfer ?: return
-        receivers[id]?.cancel() ?: run { if (t.status == null) t.status = "Cancelled" }
+        running[id]?.cancel() ?: run {
+            if (t.status == null || t.status == FileTransfer.WAITING) { t.active = false; t.status = "Cancelled" }
+        }
     }
 
-    fun receiverEnded(id: UUID) { receivers.remove(id) }
+    fun transferEnded(id: UUID) { running.remove(id) }
 
     /** Generic notice like the Mac: no names or bodies. One per conversation; tapping opens it. */
     private fun notify(conv: String, text: String = "New message in Nextroom") {
@@ -467,6 +512,8 @@ class Link(private val open: () -> SSLSocket, val expectedId: String?, private v
     val opened = lastSeen
     private val writer = Executors.newSingleThreadExecutor()
     @Volatile private var socket: SSLSocket? = null
+    /** The peer's address, for dialing its transfer port. */
+    val address: InetAddress? get() = socket?.inetAddress
     @Volatile private var closed = false
 
     fun start(hello: Frame.Hello) {

@@ -4,11 +4,15 @@ import android.Manifest
 import android.app.Application
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.text.format.Formatter
+import android.util.Log
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
@@ -56,9 +60,14 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlin.concurrent.thread
 
 class NextroomApp : Application() {
     val node by lazy { Node(this) }
+    /** Started activities: a share opens a second one, and the old one's onStop can come after the new one's onStart. */
+    var visible = 0
+    /** Our own folder picker is on screen: don't stop the node (that would cancel waiting offers). Links still drop meanwhile. */
+    var picking = false
 }
 
 class MainActivity : ComponentActivity() {
@@ -68,6 +77,8 @@ class MainActivity : ComponentActivity() {
     }
     /** Conversation a tapped notification asked for. */
     private val openRequest = mutableStateOf<String?>(null)
+    /** Files from the share sheet, waiting for the user to pick who gets them. */
+    private val shared = mutableStateOf<List<Uri>?>(null)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -77,22 +88,36 @@ class MainActivity : ComponentActivity() {
             if (Build.VERSION.SDK_INT >= 33) add(Manifest.permission.POST_NOTIFICATIONS)
         }.filter { checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED }
         if (wanted.isNotEmpty()) askPermissions.launch(wanted.toTypedArray())
-        if (savedInstanceState == null) openRequest.value = intent.getStringExtra("conv")
+        if (savedInstanceState == null) take(intent)
         setContent {
             MaterialTheme(colorScheme = darkColorScheme(primary = Palette.accent)) {
-                Surface(Modifier.fillMaxSize(), color = Palette.chat, contentColor = Color.White) { Screen(node, openRequest) }
+                Surface(Modifier.fillMaxSize(), color = Palette.chat, contentColor = Color.White) { Screen(node, openRequest, shared) }
             }
         }
     }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        take(intent)
+    }
+
+    private fun take(intent: Intent) {
         openRequest.value = intent.getStringExtra("conv")
+        if (intent.action != Intent.ACTION_SEND && intent.action != Intent.ACTION_SEND_MULTIPLE) return
+        // startActivity copies EXTRA_STREAM into ClipData (and grants it); the extras are the fallback.
+        val uris = intent.clipData?.let { c -> (0 until c.itemCount).mapNotNull { c.getItemAt(it).uri } }?.takeIf { it.isNotEmpty() }
+            ?: @Suppress("DEPRECATION") (intent.getParcelableArrayListExtra<Uri>(Intent.EXTRA_STREAM)
+                ?: listOfNotNull(intent.getParcelableExtra<Uri>(Intent.EXTRA_STREAM)))
+        if (uris.isNotEmpty()) shared.value = uris
     }
 
     // Online only while the app is on screen (PLAN.md, background option a).
-    override fun onStart() { super.onStart(); node.start() }
-    override fun onStop() { super.onStop(); if (!isChangingConfigurations) node.stop() }
+    override fun onStart() { super.onStart(); (application as NextroomApp).visible++; node.start() }
+    override fun onStop() {
+        super.onStop()
+        val app = application as NextroomApp
+        if (--app.visible == 0 && !isChangingConfigurations && !app.picking) node.stop()
+    }
 }
 
 /** The Mac's profile colours (Models.swift Palette). */
@@ -107,12 +132,14 @@ object Palette {
 }
 
 @Composable
-private fun Screen(node: Node, openRequest: MutableState<String?>) {
+private fun Screen(node: Node, openRequest: MutableState<String?>, shared: MutableState<List<Uri>?>) {
+    val context = LocalContext.current
     var open by rememberSaveable { mutableStateOf<String?>(null) }
     var editing by rememberSaveable { mutableStateOf(false) }
     LaunchedEffect(openRequest.value) {
         openRequest.value?.let { open = it; editing = false; openRequest.value = null }
     }
+    LaunchedEffect(shared.value) { if (shared.value != null) { open = null; editing = false } } // a share always asks who first
     Box(Modifier.safeDrawingPadding()) {
         val conv = open
         when {
@@ -120,6 +147,15 @@ private fun Screen(node: Node, openRequest: MutableState<String?>) {
             editing -> {
                 BackHandler { editing = false }
                 Profile(node, "Save") { editing = false }
+            }
+            conv == null && shared.value != null -> {
+                val uris = shared.value!!
+                BackHandler { shared.value = null }
+                Roster(node, { editing = true }, sharing = uris.size, stopSharing = { shared.value = null }) { id ->
+                    shared.value = null
+                    open = id
+                    prepare(context, node, id) { Sources.shared(context.contentResolver, uris) }
+                }
             }
             conv == null -> Roster(node, { editing = true }) { open = it }
             else -> {
@@ -160,8 +196,27 @@ private fun Profile(node: Node, action: String, done: () -> Unit) {
     }
 }
 
+/** Builds the entries off the main thread (SAF and size queries are slow), then offers them. */
+private fun prepare(context: android.content.Context, node: Node, peerId: String, build: () -> List<SendEntry>) {
+    thread(name = "nextroom-prepare") {
+        val entries = try { build() } catch (e: Exception) {
+            Log.i(TAG, "prepare failed: $e")
+            emptyList()
+        }
+        node.post {
+            val problem = when {
+                entries.isEmpty() -> "Couldn’t read those files"
+                !node.sendFiles(peerId, entries) -> "They’re not on this network"
+                else -> null
+            }
+            problem?.let { Toast.makeText(context, it, Toast.LENGTH_SHORT).show() }
+        }
+    }
+}
+
+/** `sharing` > 0: the share sheet sent files and a tap picks who gets them (online people only, never Everyone). */
 @Composable
-private fun Roster(node: Node, edit: () -> Unit, open: (String) -> Unit) {
+private fun Roster(node: Node, edit: () -> Unit, sharing: Int = 0, stopSharing: () -> Unit = {}, open: (String) -> Unit) {
     Column(Modifier.fillMaxSize()) {
         Column(Modifier.padding(20.dp, 16.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -169,6 +224,10 @@ private fun Roster(node: Node, edit: () -> Unit, open: (String) -> Unit) {
                 Box(Modifier.clip(CircleShape).clickable(onClickLabel = "Edit profile", onClick = edit)) { Avatar(node.name, node.color, false) }
             }
             val count = node.peers.size
+            if (sharing > 0) Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("Choose who gets ${if (sharing == 1) "this file" else "$sharing files"}", Modifier.weight(1f), color = Palette.accent)
+                TextButton(stopSharing) { Text("Cancel") }
+            }
             Text(node.problem ?: when {
                 !node.online -> "Offline"
                 count == 0 -> "Looking for people on this network…"
@@ -176,12 +235,12 @@ private fun Roster(node: Node, edit: () -> Unit, open: (String) -> Unit) {
             }, color = Color.Gray, fontSize = 14.sp)
         }
         LazyColumn {
-            item { PersonRow(node, "Everyone", 0, "flat", online = node.peers.isNotEmpty(), open) }
+            if (sharing == 0) item { PersonRow(node, "Everyone", 0, "flat", online = node.peers.isNotEmpty(), open) }
             items(node.peers.values.sortedBy { it.name.lowercase() }, key = { it.id }) { p ->
                 PersonRow(node, p.name, p.color, p.id, online = true, open)
             }
             // People who left this run keep their conversation reachable.
-            items(node.known.values.filter { it.id !in node.peers && node.messages.any { m -> m.conv == it.id } }, key = { "k" + it.id }) { p ->
+            if (sharing == 0) items(node.known.values.filter { it.id !in node.peers && node.messages.any { m -> m.conv == it.id } }, key = { "k" + it.id }) { p ->
                 PersonRow(node, p.name, p.color, p.id, online = false, open)
             }
         }
@@ -218,6 +277,12 @@ private fun Chat(node: Node, conv: String, back: () -> Unit) {
     var draft by rememberSaveable(conv) { mutableStateOf("") }
     val messages = node.messages.filter { it.conv == conv }
     val list = rememberLazyListState()
+    val context = LocalContext.current
+    val app = context.applicationContext as NextroomApp
+    val pickFolder = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { tree ->
+        app.picking = false
+        if (tree != null) prepare(context, node, conv) { Sources.tree(context.contentResolver, tree) }
+    }
     DisposableEffect(conv) {
         node.showing = conv
         node.unread.remove(conv)
@@ -234,6 +299,7 @@ private fun Chat(node: Node, conv: String, back: () -> Unit) {
             items(messages, key = { it.id }) { m -> Bubble(node, m, showSender = conv == "flat") }
         }
         Row(Modifier.fillMaxWidth().padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            if (conv != "flat") TextButton({ app.picking = true; pickFolder.launch(null) }, enabled = node.canSend(conv)) { Text("Folder") }
             OutlinedTextField(draft, { draft = it }, Modifier.weight(1f), placeholder = { Text("Message") }, maxLines = 5)
             val canSend = node.canSend(conv) && draft.isNotBlank()
             TextButton({ node.send(draft, conv); draft = "" }, enabled = canSend) { Text("Send") }
@@ -259,10 +325,12 @@ private fun Bubble(node: Node, m: ChatMessage, showSender: Boolean) {
 
 /** An offer in the chat, like the Mac's compact transfer card: names, size, then Accept/Decline, progress or the outcome. */
 @Composable
-private fun TransferCard(node: Node, t: IncomingTransfer) {
+private fun TransferCard(node: Node, t: FileTransfer) {
     val context = LocalContext.current
     val names = t.offer.names
-    Column(Modifier.widthIn(max = 300.dp).clip(RoundedCornerShape(16.dp)).background(Palette.incoming).padding(12.dp, 8.dp)) {
+    Column(Modifier.fillMaxWidth(), horizontalAlignment = if (t.outgoing) Alignment.End else Alignment.Start) {
+    Column(Modifier.widthIn(max = 300.dp).clip(RoundedCornerShape(16.dp))
+        .background(if (t.outgoing) Palette.outgoing else Palette.incoming).padding(12.dp, 8.dp)) {
         Text(names.take(2).joinToString(", ") + if (names.size > 2) " and ${names.size - 2} more" else "", fontWeight = FontWeight.SemiBold)
         val size = Formatter.formatShortFileSize(context, t.offer.totalBytes)
         Text(if (t.active) "${Formatter.formatShortFileSize(context, t.done)} of $size" else size, color = Color.Gray, fontSize = 13.sp)
@@ -275,9 +343,13 @@ private fun TransferCard(node: Node, t: IncomingTransfer) {
             t.active -> {
                 LinearProgressIndicator({ if (t.offer.totalBytes > 0) t.done.toFloat() / t.offer.totalBytes else 0f },
                     Modifier.fillMaxWidth().padding(vertical = 6.dp))
-                TextButton({ node.cancel(t) }) { Text("Cancel") }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(status, Modifier.weight(1f, fill = false), color = Color.Gray, fontSize = 13.sp)
+                    TextButton({ node.cancel(t) }) { Text("Cancel") }
+                }
             }
             else -> Text(status, color = Color.Gray, fontSize = 13.sp)
         }
+    }
     }
 }

@@ -1,8 +1,10 @@
 package app.nextroom.android
 
 import org.json.JSONArray
+import org.json.JSONObject
 import java.io.DataInputStream
 import java.io.IOException
+import java.io.InputStream
 import java.io.OutputStream
 import java.nio.ByteBuffer
 import java.security.MessageDigest
@@ -25,10 +27,17 @@ object TKind {
     const val SEQ = 0x1D         // [seq:8][kind:1][payload], on any lane
     const val PACKED = 0x1E      // [index:4][offset:8][rawLength:4][Apple LZ4]
     const val IO_SIZE = 1 shl 20
+    const val CHUNK = 8L shl 20         // SHA-256 per 8 MiB
+    const val WINDOW = 32L shl 20       // unacknowledged data a sender may have out
+    const val MANIFEST_BATCH = 200
     private const val MAX_FRAME = (16 shl 20) + 1024
 
     fun frame(kind: Int, payload: ByteArray = ByteArray(0)): ByteArray =
         ByteBuffer.allocate(5 + payload.size).put(kind.toByte()).putInt(payload.size).put(payload).array()
+
+    /** A numbered frame for any lane: [SEQ][length][seq:8][kind:1][payload], built with one copy. */
+    fun sequenced(seq: Long, kind: Int, payload: ByteArray): ByteArray =
+        ByteBuffer.allocate(14 + payload.size).put(SEQ.toByte()).putInt(9 + payload.size).putLong(seq).put(kind.toByte()).put(payload).array()
 
     /** Next (kind, payload). Throws at the end of the stream or on a bad header. */
     fun read(input: DataInputStream): Pair<Int, ByteArray> {
@@ -253,5 +262,78 @@ class ReceiveStream(private val token: String, private val itemCount: Int, priva
         runCatching { out?.close() }
         out = null
         saver.discard()
+    }
+}
+
+/** A problem on the sending side, worded for the card. */
+class SendError(message: String) : IOException(message)
+
+/** One manifest entry to send: "f" or "d", path relative and starting with its top name, `m` seconds since 1970. */
+class SendEntry(val p: String, val k: String, val s: Long, val m: Double, val open: (() -> InputStream)? = null)
+
+/**
+ * What a sender puts on the wire after hello, like the Mac's TransferSender.run: manifest batches and manifest end, then from
+ * the receiver's resume point 1 MiB data frames with a digest every 8 MiB and at each file's end, then done.
+ * `send` numbers and writes one frame (false once stopped); `reserve` blocks until that many more data bytes fit in the ACK window.
+ */
+class SendStream(private val entries: List<SendEntry>, private val send: (Int, ByteArray) -> Boolean) {
+    val total = entries.sumOf { it.s }
+    @Volatile var sent = 0L; private set
+
+    fun manifest(): Boolean {
+        for (start in entries.indices step TKind.MANIFEST_BATCH) {
+            val batch = JSONArray()
+            for (e in entries.subList(start, minOf(start + TKind.MANIFEST_BATCH, entries.size))) {
+                batch.put(JSONObject().put("p", e.p).put("k", e.k).put("s", e.s).put("m", e.m))
+            }
+            if (!send(TKind.MANIFEST, batch.toString().toByteArray())) return false
+        }
+        return send(TKind.MANIFEST_END, ByteArray(4)) // nothing skipped
+    }
+
+    fun body(cursor: Int, offset: Long, reserve: (Int) -> Boolean): Boolean {
+        if (cursor !in 0..entries.size || offset < 0 || offset > (entries.getOrNull(cursor)?.s ?: 0)) {
+            throw SendError("The other Mac sent a bad resume point.")
+        }
+        sent = entries.take(cursor).sumOf { it.s } + offset
+        for (index in cursor until entries.size) {
+            val e = entries[index]
+            if (e.k == "f" && !file(index, e, if (index == cursor) offset else 0, reserve)) return false
+        }
+        return send(TKind.DONE, ByteArray(0))
+    }
+
+    private fun file(index: Int, e: SendEntry, start: Long, reserve: (Int) -> Boolean): Boolean {
+        val changed = "A file changed while it was being sent."
+        val input = try { e.open!!() } catch (x: Exception) { throw SendError("A file couldn’t be read.") }
+        input.use {
+            var skip = start
+            while (skip > 0) {
+                val n = input.skip(skip)
+                if (n > 0) skip -= n else if (input.read() < 0) throw SendError(changed) else skip--
+            }
+            var offset = start
+            var chunkStart = start
+            val hash = MessageDigest.getInstance("SHA-256")
+            fun digest(): Boolean {
+                val p = ByteBuffer.allocate(52).putInt(index).putLong(chunkStart).putLong(offset - chunkStart).put(hash.digest()).array()
+                chunkStart = offset
+                return send(TKind.DIGEST, p)
+            }
+            val buf = ByteArray(TKind.IO_SIZE)
+            while (offset < e.s) {
+                val want = minOf(TKind.IO_SIZE.toLong(), e.s - offset).toInt()
+                var n = 0
+                while (n < want) { val r = input.read(buf, n, want - n); if (r < 0) throw SendError(changed); n += r }
+                if (!reserve(n)) return false
+                hash.update(buf, 0, n)
+                if (!send(TKind.DATA, ByteBuffer.allocate(12 + n).putInt(index).putLong(offset).put(buf, 0, n).array())) return false
+                offset += n
+                sent += n
+                if (offset - chunkStart >= TKind.CHUNK && !digest()) return false
+            }
+            if (input.read() >= 0) throw SendError(changed)
+            return offset == chunkStart || digest()
+        }
     }
 }
