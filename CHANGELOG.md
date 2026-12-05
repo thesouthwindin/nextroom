@@ -3,6 +3,14 @@
 Each release has a version (what people see, e.g. 1.2.0) and a build number that goes up by one
 with every release and is never reused. Both are in `Resources/Info.plist`; `./release.sh` sets them.
 
+## 1.4.3
+
+Mac: gentler reconnects.
+
+- The Mac now backs off the same way the phone does since 1.4.2: when another Mac or phone keeps
+  closing the connection right after saying hello, it waits longer between tries, up to 30
+  seconds. A connection that held for more than 30 seconds reconnects within a second, as before.
+
 ## 1.4.2
 
 Android: gentler reconnects.

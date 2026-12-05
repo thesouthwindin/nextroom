@@ -139,10 +139,15 @@ extension AppModel {
         let id = link.peer?.id ?? link.expectedID
         if let id, links[id] === link { links[id] = nil; voicePeerGone(id) }
         if let id, installID < id, online {
-            let attempts = (backoff[id]?.attempts ?? 0) + 1
-            backoff[id] = (attempts, Date().addingTimeInterval(min(30, pow(2, Double(attempts - 1)))))
+            // A peer sends its hello before checking ours, so only a link that lasted proves it accepts us.
+            let lasted = link.peer != nil && Date().timeIntervalSince(link.opened) > 30
+            let attempts = Self.nextAttempt(backoff[id]?.attempts ?? 0, lasted: lasted)
+            backoff[id] = (attempts, Date().addingTimeInterval(Self.retryDelay(attempts)))
         }
     }
+
+    static func nextAttempt(_ previous: Int, lasted: Bool) -> Int { lasted ? 1 : previous + 1 }
+    static func retryDelay(_ attempts: Int) -> TimeInterval { min(30, pow(2, Double(attempts - 1))) }
 
     private func tick() {
         let now = Date()
@@ -219,7 +224,6 @@ extension AppModel {
         pending[ObjectIdentifier(link)] = nil
         links[id] = link
         known[id] = peer
-        backoff[id] = nil
         resumePaused(for: id) // reconnect to the pinned peer and request missing ranges only
         voiceLinkUp(link)
         if version >= 3, let photo { link.send(.avatar(jpeg: photo)) }

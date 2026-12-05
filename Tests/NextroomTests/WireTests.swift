@@ -17,6 +17,13 @@ final class WireTests: XCTestCase {
         XCTAssertThrowsError(try Wire.encode(.msg(id: UUID(), dest: "flat", session: "s", body: String(repeating: "x", count: 17_000))))
     }
 
+    func testReconnectBackoff() {
+        var attempts = 0
+        let delays = (1...7).map { _ in attempts = AppModel.nextAttempt(attempts, lasted: false); return AppModel.retryDelay(attempts) }
+        XCTAssertEqual(delays, [1, 2, 4, 8, 16, 30, 30])
+        XCTAssertEqual(AppModel.retryDelay(AppModel.nextAttempt(attempts, lasted: true)), 1)
+    }
+
     func testDeliveryStatus() {
         var m = ChatMessage(id: UUID(), conv: .flat, senderID: "me", senderName: "Amal", senderColor: 0, body: "hi", outgoing: true)
         m.recipients = ["a": "1", "b": "2", "c": "3"]
