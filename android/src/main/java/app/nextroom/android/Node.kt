@@ -96,6 +96,11 @@ class Node(context: Context) {
     var previews: Boolean
         get() = previewsOn
         set(on) { previewsOn = on; prefs.edit().putBoolean("previews", on).apply() }
+    /** Online with the app closed too (PresenceService). Settings › Stay connected. */
+    private var stayOnlineOn by mutableStateOf(prefs.getBoolean("stayOnline", true))
+    var stayOnline: Boolean
+        get() = stayOnlineOn
+        set(on) { stayOnlineOn = on; prefs.edit().putBoolean("stayOnline", on).apply() }
     internal val noticeLines = HashMap<String, MutableList<NoticeLine>>()
     /** Where received files go: a SAF folder the user picked (TreeSaver), or null for Downloads/Nextroom (MediaSaver). */
     var saveTree by mutableStateOf(prefs.getString("saveTree", null)?.let(android.net.Uri::parse)); private set
@@ -330,7 +335,7 @@ class Node(context: Context) {
     private fun tick() {
         val now = SystemClock.elapsedRealtime()
         // Three missed five-second heartbeats clears the dot.
-        for (link in links.values.toList()) if (now - link.lastSeen > 15_000) link.close() else link.send(Frame.Ping)
+        for (link in links.values.toList()) if (now - link.lastSeen > 15_000) link.close() else { link.pinged = now; link.send(Frame.Ping) }
         for (link in pending.toList()) if (link.peer == null && now - link.opened > 10_000) link.close()
         dialListed()
         // A Mac that missed the drop (Wi-Fi gone, no reset reached it) ignores resumes until its old attempt dies: keep asking.
@@ -362,6 +367,8 @@ class Node(context: Context) {
             is Frame.VoiceJoin -> voiceJoined(frame.room, peer)
             is Frame.VoiceLeave -> voiceLeft(frame.room, peer)
             is Frame.VoiceSignal -> voiceSignal(frame, peer)
+            // With the screen off our heartbeat stalls (the CPU sleeps) but the Mac's pings still wake us: answer so it keeps the link.
+            is Frame.Ping -> SystemClock.elapsedRealtime().let { now -> if (now - link.pinged > 4000) { link.pinged = now; link.send(Frame.Ping) } }
             is Frame.Avatar -> frame.jpeg?.let(Photo::checked)?.let { avatars[peer.id] = it } ?: avatars.remove(peer.id)
             else -> {} // speed test frames: the phone doesn't offer it
         }
@@ -644,6 +651,8 @@ class Link(private val open: () -> SSLSocket, val expectedId: String?, private v
     /** Peer's pinned-key value, set before the first frame is delivered. */
     @Volatile var keyHash: String? = null
     @Volatile var lastSeen = SystemClock.elapsedRealtime()
+    /** When we last sent a ping (main thread). */
+    var pinged = 0L
     val opened = lastSeen
     private val writer = Executors.newSingleThreadExecutor()
     @Volatile private var socket: SSLSocket? = null

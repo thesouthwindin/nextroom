@@ -139,6 +139,7 @@ class MainActivity : ComponentActivity() {
         super.onStart()
         (application as NextroomApp).visible++
         node.start()
+        if (node.stayOnline) PresenceService.start(this) // from the screen: Android allows starting it here
         // Back in front with a chat open: it was "off screen" meanwhile (Node.onScreen), so catch up.
         node.showing?.let { node.unread.remove(it); node.clearNotice(it) }
         val debuggable = applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0
@@ -148,7 +149,7 @@ class MainActivity : ComponentActivity() {
         super.onStop()
         val app = application as NextroomApp
         // A call keeps the node online (CallService); leaving the call then stops it.
-        if (--app.visible == 0 && !isChangingConfigurations && !app.picking && node.voice == null) node.stop()
+        if (--app.visible == 0 && !isChangingConfigurations && !app.picking && node.voice == null && !node.stayOnline) node.stop()
     }
 }
 
@@ -282,6 +283,16 @@ private fun Settings(node: Node) {
             Text("Names and text in notifications. Off: “New message in Nextroom”.", color = Color.Gray, fontSize = 13.sp)
         }
         Switch(node.previews, { node.previews = it })
+    }
+    Row(Modifier.padding(top = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f)) {
+            Text("Stay connected")
+            Text("Get messages and calls with Nextroom closed. Uses some battery.", color = Color.Gray, fontSize = 13.sp)
+        }
+        Switch(node.stayOnline, { on ->
+            node.stayOnline = on
+            if (on) PresenceService.start(context) else PresenceService.stop(context)
+        })
     }
 }
 

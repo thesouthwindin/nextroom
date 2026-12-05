@@ -6,9 +6,11 @@ import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Person
 import android.app.RemoteInput
+import android.app.Service
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.pm.ServiceInfo
 import android.graphics.drawable.Icon
 import android.media.AudioAttributes
 import android.media.SoundPool
@@ -16,6 +18,7 @@ import android.net.Uri
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
+import android.util.Log
 
 /** The Mac's own sounds (Resources/Sounds): sent and received in the open chat. Notices play notification.wav through their channel. */
 object Sounds {
@@ -128,4 +131,48 @@ class ReplyReceiver : BroadcastReceiver() {
     }
 
     companion object { const val KEY = "reply" }
+}
+
+/**
+ * Keeps the node online with the app closed (Settings › Stay connected, on by default), like a push service would.
+ * Android requires a notice; its channel starts hidden (Android 13+ still runs the service and lists it under Active
+ * apps), so nothing sits in the notification bar. Started from the app on screen, after a reboot and after an update;
+ * the system restarts it if killed.
+ */
+class PresenceService : Service() {
+    override fun onBind(intent: Intent?) = null
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        val node = (application as NextroomApp).node
+        if (!node.stayOnline || !Node.validName(node.name)) { stopSelf(); return START_NOT_STICKY }
+        val manager = getSystemService(NotificationManager::class.java)
+        manager.createNotificationChannel(NotificationChannel("presence", "Stay connected", NotificationManager.IMPORTANCE_NONE))
+        val open = PendingIntent.getActivity(this, 8, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
+        val notice = Notification.Builder(this, "presence").setSmallIcon(android.R.drawable.stat_notify_chat)
+            .setContentTitle("Nextroom is online").setContentText("Messages and calls from this Wi-Fi reach you")
+            .setContentIntent(open).setOngoing(true).build()
+        startForeground(ID, notice, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
+        node.start()
+        return START_STICKY
+    }
+
+    override fun onDestroy() {
+        val app = application as NextroomApp
+        if (app.visible == 0 && app.node.voice == null) app.node.stop()
+    }
+
+    companion object {
+        private const val ID = 8
+        // Refused when Android doesn't allow a start from where we are; the app starts it again next time it's opened.
+        fun start(context: Context) { runCatching { context.startForegroundService(Intent(context, PresenceService::class.java)) }
+            .onFailure { Log.i(TAG, "presence not started: $it") } }
+        fun stop(context: Context) { context.stopService(Intent(context, PresenceService::class.java)) }
+    }
+}
+
+/** Back online after a reboot or an update (both may start a foreground service). */
+class BootReceiver : BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent) {
+        if (intent.action == Intent.ACTION_BOOT_COMPLETED || intent.action == Intent.ACTION_MY_PACKAGE_REPLACED) PresenceService.start(context)
+    }
 }

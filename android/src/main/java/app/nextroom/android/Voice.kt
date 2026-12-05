@@ -93,7 +93,7 @@ fun Node.leaveVoice(stopNode: Boolean = true) {
     voiceEngine = null
     voice = null
     app.stopService(Intent(app, CallService::class.java))
-    if (stopNode && (app as NextroomApp).visible == 0) stop()
+    if (stopNode && (app as NextroomApp).visible == 0 && !stayOnline) stop()
 }
 
 /** Decline a 1:1 call without joining it. */
