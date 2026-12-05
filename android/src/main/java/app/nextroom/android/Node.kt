@@ -327,8 +327,9 @@ class Node(context: Context) {
         val id = link.peer?.id ?: link.expectedId ?: return
         if (links[id] === link) { links.remove(id); peers.remove(id); voicePeerGone(id) }
         if (installId < id && online) {
-            val attempts = (backoff[id]?.first ?: 0) + 1
-            backoff[id] = attempts to SystemClock.elapsedRealtime() + (min(30.0, 2.0.pow(attempts - 1)) * 1000).toLong()
+            val now = SystemClock.elapsedRealtime()
+            val attempts = nextAttempt(backoff[id]?.first ?: 0, lasted = link.peer != null && now - link.opened > 30_000)
+            backoff[id] = attempts to now + retryDelay(attempts)
         }
     }
 
@@ -397,7 +398,6 @@ class Node(context: Context) {
         links[f.id] = link
         peers[f.id] = peer
         known[f.id] = peer
-        backoff.remove(f.id)
         Log.i(TAG, "online: ${peer.name} v${peer.version}")
         for (m in messages) if (m.conv == f.id && unsent.remove(m.id)) m.transfer?.let { link.send(it.offer) }
         // Mac: resumePaused. The receiver reopens; the Mac does the same for what it receives from us.
@@ -641,6 +641,10 @@ class Node(context: Context) {
 
     companion object {
         fun validName(name: String) = name.trim().length in 1..32
+        /** A Mac sends its hello before checking ours, so a peer that rejects us (a key it pinned differently, say)
+         *  still looks online for a moment: only a link that lasted starts the back-off over. */
+        fun nextAttempt(previous: Int, lasted: Boolean) = if (lasted) 1 else previous + 1
+        fun retryDelay(attempts: Int) = (min(30.0, 2.0.pow(attempts - 1)) * 1000).toLong()
     }
 }
 

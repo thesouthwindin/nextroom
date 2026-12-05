@@ -3,6 +3,15 @@
 Each release has a version (what people see, e.g. 1.2.0) and a build number that goes up by one
 with every release and is never reused. Both are in `Resources/Info.plist`; `./release.sh` sets them.
 
+## 1.4.2
+
+Android: gentler reconnects.
+
+- When a Mac on the network keeps closing the phone's connection right after saying hello (for
+  example because it still remembers an older key for the phone), the phone now waits longer
+  between tries, up to 30 seconds, instead of reconnecting every few seconds. Nothing changes
+  on the Mac.
+
 ## 1.4.1
 
 Android: fixes a crash on first launch.
