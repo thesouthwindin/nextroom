@@ -3,20 +3,16 @@
   <channel>
     <title>Nextroom</title>
     <item>
-      <title>Nextroom 1.4.0</title>
-      <pubDate>Sat, 05 Dec 2026 07:14:31 +0000</pubDate>
-      <sparkle:version>7</sparkle:version>
-      <sparkle:shortVersionString>1.4.0</sparkle:shortVersionString>
+      <title>Nextroom 1.4.1</title>
+      <pubDate>Sat, 05 Dec 2026 07:19:25 +0000</pubDate>
+      <sparkle:version>8</sparkle:version>
+      <sparkle:shortVersionString>1.4.1</sparkle:shortVersionString>
       <sparkle:minimumSystemVersion>26.0</sparkle:minimumSystemVersion>
-      <description><![CDATA[<p>Nextroom for Android, and steadier transfers on the Mac.</p>
+      <description><![CDATA[<p>Android: fixes a crash on first launch.</p>
 <ul>
-<li>New: an Android app (`Nextroom-1.4.0.apk` in this release) for chatting, sending and receiving files and folders, and calling the Macs on your Wi-Fi. It uses the same encrypted links, the same multi-lane transfers with pause and resume, and the same WebRTC voice as the Mac.</li>
-<li>On the phone: notices with Reply, Answer and Decline for calls, and a call screen that wakes a locked phone. You can share files to Nextroom from other apps, pick photos, files or a whole folder, choose where received files are saved, and set a profile photo.</li>
-<li>Stay connected (on by default): the phone keeps getting messages and calls with Nextroom closed. Android shows a small notice for this, and you can swipe it away.</li>
-<li>The phone checks for new versions once a day and installs them from inside the app.</li>
-<li>Mac: a transfer whose sender goes silent for 30 seconds (asleep, or off the Wi-Fi) now pauses, so it can resume later instead of hanging.</li>
+<li>The Android app closed right away when opened for the first time, before you could enter your name. It now opens to the profile screen and goes online once you tap Go online. Nothing changes on the Mac.</li>
 </ul>]]></description>
-      <enclosure url="https://github.com/thesouthwindin/nextroom/releases/download/v1.4.0/Nextroom-1.4.0.zip" sparkle:edSignature="Dc0wzy5WZdQWjwv77BJoLp3jQ0nlpHRH0W7ILsBpuNJ74od+4BnK+HgnRtb8iOE6D8r6G9uqar2jrqTV144UAA==" length="16036669" type="application/octet-stream"/>
+      <enclosure url="https://github.com/thesouthwindin/nextroom/releases/download/v1.4.1/Nextroom-1.4.1.zip" sparkle:edSignature="dAXmf9+G0yfwRl/A++ZPhcj5HQPGayh9+VJQdNFP5Nt+tyi1mGyhOpidQ/tUB7mZD2tp4oF1UeroC+BoQg4LAg==" length="16036682" type="application/octet-stream"/>
     </item>
   </channel>
 </rss>
