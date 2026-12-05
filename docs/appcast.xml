@@ -3,16 +3,16 @@
   <channel>
     <title>Nextroom</title>
     <item>
-      <title>Nextroom 1.4.1</title>
-      <pubDate>Sat, 05 Dec 2026 07:19:25 +0000</pubDate>
-      <sparkle:version>8</sparkle:version>
-      <sparkle:shortVersionString>1.4.1</sparkle:shortVersionString>
+      <title>Nextroom 1.4.2</title>
+      <pubDate>Sat, 05 Dec 2026 09:00:41 +0000</pubDate>
+      <sparkle:version>9</sparkle:version>
+      <sparkle:shortVersionString>1.4.2</sparkle:shortVersionString>
       <sparkle:minimumSystemVersion>26.0</sparkle:minimumSystemVersion>
-      <description><![CDATA[<p>Android: fixes a crash on first launch.</p>
+      <description><![CDATA[<p>Android: gentler reconnects.</p>
 <ul>
-<li>The Android app closed right away when opened for the first time, before you could enter your name. It now opens to the profile screen and goes online once you tap Go online. Nothing changes on the Mac.</li>
+<li>When a Mac on the network keeps closing the phone's connection right after saying hello (for example because it still remembers an older key for the phone), the phone now waits longer between tries, up to 30 seconds, instead of reconnecting every few seconds. Nothing changes on the Mac.</li>
 </ul>]]></description>
-      <enclosure url="https://github.com/thesouthwindin/nextroom/releases/download/v1.4.1/Nextroom-1.4.1.zip" sparkle:edSignature="dAXmf9+G0yfwRl/A++ZPhcj5HQPGayh9+VJQdNFP5Nt+tyi1mGyhOpidQ/tUB7mZD2tp4oF1UeroC+BoQg4LAg==" length="16036682" type="application/octet-stream"/>
+      <enclosure url="https://github.com/thesouthwindin/nextroom/releases/download/v1.4.2/Nextroom-1.4.2.zip" sparkle:edSignature="XqUvky9Q0dY7auyO2kiGv63kGEb6NyQ1hQppJ4FkNk2cWn/+KeWzo5nGf0cLD9Rk/dpkQ4o+34gbPWXJ2t5mBA==" length="16036673" type="application/octet-stream"/>
     </item>
   </channel>
 </rss>
