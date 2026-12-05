@@ -72,6 +72,14 @@ From 1.2.0 on, Nextroom updates itself: it offers new versions and installs them
 
 Requires **macOS 26** or later. Everyone you want to reach needs Nextroom running on the same network.
 
+### Android
+
+The same release has `Nextroom-x.y.z.apk`: chat, files both ways and calls with the Macs on your
+Wi-Fi (no broadcasts). Open it on the phone and allow your browser to install unknown apps when
+asked. After that, Nextroom checks GitHub once a day while it's open and offers new versions; the
+first update asks you to let Nextroom install apps. Needs Android 10 or later on a 64-bit ARM phone,
+and the app open: it's only online while it's on screen or in a call.
+
 ### Updating
 
 Download the new release and replace the app in Applications. Your profile, pinned keys and

@@ -3,6 +3,7 @@ package app.nextroom.android
 import android.Manifest
 import android.app.Application
 import android.content.Intent
+import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
@@ -120,7 +121,13 @@ class MainActivity : ComponentActivity() {
     }
 
     // Online only while the app is on screen (PLAN.md, background option a).
-    override fun onStart() { super.onStart(); (application as NextroomApp).visible++; node.start() }
+    override fun onStart() {
+        super.onStart()
+        (application as NextroomApp).visible++
+        node.start()
+        val debuggable = applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0
+        Updates.check(this, intent.getStringExtra("updateFeed")?.takeIf { debuggable })
+    }
     override fun onStop() {
         super.onStop()
         val app = application as NextroomApp
@@ -151,6 +158,7 @@ private fun Screen(node: Node, openRequest: MutableState<String?>, shared: Mutab
     LaunchedEffect(shared.value) { if (shared.value != null) { open = null; editing = false } } // a share always asks who first
     Column(Modifier.safeDrawingPadding()) {
         CallBars(node) { open = it; editing = false }
+        UpdateBar()
         val conv = open
         when {
             !Node.validName(node.name) -> Profile(node, "Go online") { node.start() }
@@ -336,6 +344,20 @@ private fun CallBars(node: Node, open: (String) -> Unit) {
             TextButton({
                 context.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", context.packageName, null)))
             }) { Text("Open Settings") }
+        }
+    }
+}
+
+@Composable
+private fun UpdateBar() {
+    val release = Updates.available ?: return
+    val context = LocalContext.current
+    Row(Modifier.fillMaxWidth().background(Palette.incoming).padding(16.dp, 4.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text("Nextroom ${release.version} is available", Modifier.weight(1f))
+        if (Updates.downloading) Text("Downloading…", color = Color.Gray)
+        else {
+            TextButton({ Updates.install(context) }) { Text("Install") }
+            TextButton({ Updates.available = null }) { Text("Later") }
         }
     }
 }
