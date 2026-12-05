@@ -1,5 +1,13 @@
 package app.nextroom.android
 
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.job.JobInfo
+import android.app.job.JobParameters
+import android.app.job.JobScheduler
+import android.app.job.JobService
+import android.content.ComponentName
 import android.content.ContentResolver
 import android.content.ContentValues
 import android.content.Context
@@ -8,6 +16,7 @@ import android.net.wifi.WifiManager
 import android.os.Environment
 import android.os.Handler
 import android.os.Looper
+import android.os.PersistableBundle
 import android.os.SystemClock
 import android.provider.MediaStore
 import android.util.Log
@@ -43,6 +52,8 @@ class Receiver(private val node: Node, private val t: IncomingTransfer, peerName
     val token = UUID.randomUUID().toString().uppercase() + UUID.randomUUID().toString().uppercase()
     private val lock = Any()
     private val stream = ReceiveStream(token, t.offer.itemCount, peerName, MediaSaver(context.contentResolver), ::reply)
+    /** Main thread: progress and the end (true), for the job's notification. */
+    var watcher: ((done: Long, ended: Boolean) -> Unit)? = null
     private val sockets = ArrayList<java.io.Closeable>()
     private var main: SSLSocket? = null
     private var finished = false
@@ -115,7 +126,7 @@ class Receiver(private val node: Node, private val t: IncomingTransfer, peerName
                     if (now - lastReport > 250) {
                         lastReport = now
                         val done = stream.received
-                        node.post { t.done = done }
+                        node.post { t.done = done; watcher?.invoke(done, false) }
                     }
                 }
             }
@@ -158,6 +169,7 @@ class Receiver(private val node: Node, private val t: IncomingTransfer, peerName
             t.active = false
             t.status = reason ?: "Saved to Downloads/Nextroom"
             node.receiverEnded(t.offer.id)
+            watcher?.invoke(done, true)
         }
     }
 }
@@ -208,5 +220,56 @@ class MediaSaver(private val resolver: ContentResolver) : Saver {
 
     override fun discard() {
         for (uri in made) runCatching { resolver.delete(uri, null, null) }
+    }
+}
+
+/**
+ * Android 14+ user-initiated data transfer job (like Blip): keeps the process and its network alive while a receive runs,
+ * with the notification the system requires. The Receiver does the work; the job only lasts as long as it does.
+ */
+class TransferJob : JobService() {
+    override fun onStartJob(params: JobParameters): Boolean {
+        val id = params.extras.getString("id")?.let(UUID::fromString) ?: return false
+        val (receiver, t) = (application as NextroomApp).node.receiving(id) ?: return false // already over
+        val manager = getSystemService(NotificationManager::class.java)
+        manager.createNotificationChannel(NotificationChannel("transfers", "Transfers", NotificationManager.IMPORTANCE_LOW))
+        val title = t.offer.names.first() + if (t.offer.names.size > 1) " and ${t.offer.names.size - 1} more" else ""
+        fun notice(done: Long) = Notification.Builder(this, "transfers")
+            .setSmallIcon(android.R.drawable.stat_sys_download)
+            .setContentTitle("Receiving $title")
+            .setProgress(1000, if (t.offer.totalBytes > 0) (done * 1000 / t.offer.totalBytes).toInt() else 0, t.offer.totalBytes == 0L)
+            .setOngoing(true)
+            .build()
+        val noticeId = id.hashCode()
+        setNotification(params, noticeId, notice(0), JOB_END_NOTIFICATION_POLICY_REMOVE)
+        var shown = 0L
+        receiver.watcher = { done, ended ->
+            val now = SystemClock.elapsedRealtime()
+            if (ended) jobFinished(params, false)
+            else if (now - shown >= 1000) { shown = now; runCatching { manager.notify(noticeId, notice(done)) } } // the system caps update rates
+        }
+        return true
+    }
+
+    /** The system or the user (Task Manager) stopped it: the transfer can't continue without resume. */
+    override fun onStopJob(params: JobParameters): Boolean {
+        params.extras.getString("id")?.let(UUID::fromString)?.let { (application as NextroomApp).node.receiving(it)?.first?.cancel() }
+        return false
+    }
+
+    companion object {
+        /** Call while the app is on screen (the Accept tap). */
+        fun schedule(context: Context, t: IncomingTransfer) {
+            // shortcut: before Android 14 there is no job; a receive lasts only while the process does. Upgrade: dataSync foreground service.
+            if (android.os.Build.VERSION.SDK_INT < 34) return
+            val job = JobInfo.Builder(t.offer.id.hashCode(), ComponentName(context, TransferJob::class.java))
+                .setUserInitiated(true)
+                .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY) // required for user-initiated jobs
+                .setEstimatedNetworkBytes(t.offer.totalBytes, 0)
+                .setExtras(PersistableBundle().apply { putString("id", t.offer.id.toString()) })
+                .build()
+            val result = runCatching { context.getSystemService(JobScheduler::class.java).schedule(job) }
+            Log.i(TAG, "transfer job scheduled: $result")
+        }
     }
 }

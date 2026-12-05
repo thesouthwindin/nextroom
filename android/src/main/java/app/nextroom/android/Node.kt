@@ -407,7 +407,12 @@ class Node(context: Context) {
         t.status = "Receiving"
         t.active = true
         r.start { port -> links[t.peerId]?.send(Frame.OfferReply(t.offer.id, true, port, r.token)) ?: r.cancel() }
+        TransferJob.schedule(app, t)
     }
+
+    /** A receive still running, for its job. */
+    fun receiving(id: UUID): Pair<Receiver, IncomingTransfer>? =
+        receivers[id]?.let { r -> messages.firstOrNull { it.id == id }?.transfer?.let { r to it } }
 
     fun decline(t: IncomingTransfer) {
         links[t.peerId]?.send(Frame.OfferReply(t.offer.id, false, null, null))
