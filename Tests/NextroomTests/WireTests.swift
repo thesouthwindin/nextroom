@@ -181,6 +181,69 @@ final class WireTests: XCTestCase {
         XCTAssertNil(TransferWire.pack(Data(count: 10)))
     }
 
+    /// Writes one JSON body per Frame case to android/fixtures/ (Swift's synthesized enum shape);
+    /// the Android app's round-trip test reads them.
+    func testWriteAndroidFixtures() throws {
+        let id = UUID(uuidString: "6F9619FF-8B86-4011-B42D-00C04FC964FF")!
+        let samples: [(String, Frame)] = [
+            ("hello", .hello(id: "0b6c2a8e-31f4-4c5e-9d0a-5e1f2b3c4d5e", name: "Mira López", color: 3,
+                             session: "A1B2C3D4-0000-4000-8000-000000000001", version: 3)),
+            ("profile", .profile(name: "Mira ✨", color: 1)),
+            ("msg", .msg(id: id, dest: "flat", session: "A1B2C3D4-0000-4000-8000-000000000001",
+                         body: "Quote \" slash / back \\ tab\t newline\n emoji 🎬 é")),
+            ("ack", .ack(id: id)),
+            ("ping", .ping),
+            ("offer", .offer(id: id, names: ["Shoot", "notes.txt"], itemCount: 5000, totalBytes: 64_000_000_000)),
+            ("offerReply", .offerReply(id: id, accepted: true, port: 61234, token: "tok-123")),
+            ("offerReply-declined", .offerReply(id: id, accepted: false, port: nil, token: nil)),
+            ("offerCancel", .offerCancel(id: id)),
+            ("resumeRequest", .resumeRequest(id: id, port: 65535, token: "tok-456")),
+            ("resumeAsk", .resumeAsk(id: id)),
+            ("speedAsk", .speedAsk(id: id, direct: false)),
+            ("speedReady", .speedReady(id: id, port: 50000)),
+            ("voiceJoin", .voiceJoin(room: "flat", port: 0)),
+            ("voiceLeave", .voiceLeave(room: "direct")),
+            ("voiceSignal", .voiceSignal(room: "direct", kind: "candidate", sdp: "candidate:1 1 udp 1 10.0.0.2 9 typ host",
+                                         mid: "0", line: 0)),
+            ("voiceSignal-offer", .voiceSignal(room: "flat", kind: "offer", sdp: "v=0\r\n", mid: nil, line: nil)),
+            ("avatar", .avatar(jpeg: Data([0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10]))),
+            ("avatar-removed", .avatar(jpeg: nil)),
+        ]
+        XCTAssertEqual(Set(samples.map { Self.caseName($0.1) }).count, 16) // every case has a fixture
+        let dir = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+            .appending(path: "../../android/fixtures").standardized
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = .sortedKeys // stable files; the app itself sends unsorted keys
+        for (name, frame) in samples {
+            let body = try encoder.encode(frame)
+            XCTAssertEqual(try Wire.decode(body), frame)
+            try body.write(to: dir.appending(path: "\(name).json"))
+        }
+    }
+
+    /// Exhaustive on purpose: a new Frame case won't compile until it gets a fixture above.
+    static func caseName(_ frame: Frame) -> String {
+        switch frame {
+        case .hello: "hello"
+        case .profile: "profile"
+        case .msg: "msg"
+        case .ack: "ack"
+        case .ping: "ping"
+        case .offer: "offer"
+        case .offerReply: "offerReply"
+        case .offerCancel: "offerCancel"
+        case .resumeRequest: "resumeRequest"
+        case .resumeAsk: "resumeAsk"
+        case .speedAsk: "speedAsk"
+        case .speedReady: "speedReady"
+        case .voiceJoin: "voiceJoin"
+        case .voiceLeave: "voiceLeave"
+        case .voiceSignal: "voiceSignal"
+        case .avatar: "avatar"
+        }
+    }
+
     func testVoiceAndAvatarFrames() throws {
         let sdp = String(repeating: "a=candidate:1 1 udp 2122260223 192.168.1.20 5000 typ host\r\n", count: 40)
         for frame in [Frame.voiceJoin(room: "flat", port: 0), .voiceLeave(room: "direct"),

@@ -1,0 +1,225 @@
+package app.nextroom.android
+
+import android.Manifest
+import android.app.Application
+import android.content.pm.PackageManager
+import android.os.Build
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.darkColorScheme
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+
+class NextroomApp : Application() {
+    val node by lazy { Node(this) }
+}
+
+class MainActivity : ComponentActivity() {
+    private val node get() = (application as NextroomApp).node
+    private val askLocalNetwork = registerForActivityResult(ActivityResultContracts.RequestPermission()) {
+        node.stop(); node.start()
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
+        if (Build.VERSION.SDK_INT >= 37 &&
+            checkSelfPermission(Manifest.permission.ACCESS_LOCAL_NETWORK) != PackageManager.PERMISSION_GRANTED) {
+            askLocalNetwork.launch(Manifest.permission.ACCESS_LOCAL_NETWORK)
+        }
+        setContent {
+            MaterialTheme(colorScheme = darkColorScheme(primary = Palette.accent)) {
+                Surface(Modifier.fillMaxSize(), color = Palette.chat, contentColor = Color.White) { Screen(node) }
+            }
+        }
+    }
+
+    // Online only while the app is on screen (PLAN.md, background option a).
+    override fun onStart() { super.onStart(); node.start() }
+    override fun onStop() { super.onStop(); if (!isChangingConfigurations) node.stop() }
+}
+
+/** The Mac's profile colours (Models.swift Palette). */
+object Palette {
+    val profile = listOf(Color(0xFFA88FE8), Color(0xFFD999A6), Color(0xFFE3BD87), Color(0xFF87C4A8), Color(0xFF8FABDB))
+    val chat = Color(0xFF1C1C21)
+    val incoming = Color(0xFF2B2B33)
+    val outgoing = Color(0xFF594A78)
+    val online = Color(0xFF6BCC85)
+    val accent = profile[0]
+    fun color(i: Int) = profile.getOrElse(i) { profile[0] }
+}
+
+@Composable
+private fun Screen(node: Node) {
+    var open by rememberSaveable { mutableStateOf<String?>(null) }
+    Box(Modifier.safeDrawingPadding()) {
+        val conv = open
+        when {
+            !Node.validName(node.name) -> Setup(node)
+            conv == null -> Roster(node) { open = it }
+            else -> {
+                BackHandler { open = null }
+                Chat(node, conv) { open = null }
+            }
+        }
+    }
+    node.pinConflict?.let { c ->
+        AlertDialog(
+            onDismissRequest = { node.pinConflict = null },
+            title = { Text("${c.name}'s key changed") },
+            text = { Text("This happens after a reinstall, or when someone pretends to be ${c.name}. Trust the new key only if you know why it changed.") },
+            confirmButton = { TextButton({ node.trustNewKey(c) }) { Text("Trust new key") } },
+            dismissButton = { TextButton({ node.pinConflict = null }) { Text("Not now") } },
+        )
+    }
+}
+
+@Composable
+private fun Setup(node: Node) {
+    var name by rememberSaveable { mutableStateOf("") }
+    var color by rememberSaveable { mutableStateOf(0) }
+    Column(Modifier.fillMaxSize().padding(24.dp), verticalArrangement = Arrangement.Center) {
+        Text("Nextroom", fontSize = 28.sp, fontWeight = FontWeight.SemiBold)
+        Text("Chat with the Macs on this Wi-Fi.", color = Color.Gray)
+        Spacer(Modifier.size(24.dp))
+        OutlinedTextField(name, { name = it.take(32) }, label = { Text("Your name") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+        Spacer(Modifier.size(16.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            Palette.profile.forEachIndexed { i, c ->
+                Box(Modifier.size(if (i == color) 40.dp else 32.dp).clip(CircleShape).background(c).clickable { color = i })
+            }
+        }
+        Spacer(Modifier.size(24.dp))
+        Button({ node.setProfile(name, color); node.start() }, enabled = Node.validName(name)) { Text("Go online") }
+    }
+}
+
+@Composable
+private fun Roster(node: Node, open: (String) -> Unit) {
+    Column(Modifier.fillMaxSize()) {
+        Column(Modifier.padding(20.dp, 16.dp)) {
+            Text("Nextroom", fontSize = 24.sp, fontWeight = FontWeight.SemiBold)
+            val count = node.peers.size
+            Text(node.problem ?: when {
+                !node.online -> "Offline"
+                count == 0 -> "Looking for people on this network…"
+                else -> "$count online"
+            }, color = Color.Gray, fontSize = 14.sp)
+        }
+        LazyColumn {
+            item { PersonRow(node, "Everyone", 0, "flat", online = node.peers.isNotEmpty(), open) }
+            items(node.peers.values.sortedBy { it.name.lowercase() }, key = { it.id }) { p ->
+                PersonRow(node, p.name, p.color, p.id, online = true, open)
+            }
+            // People who left this run keep their conversation reachable.
+            items(node.known.values.filter { it.id !in node.peers && node.messages.any { m -> m.conv == it.id } }, key = { "k" + it.id }) { p ->
+                PersonRow(node, p.name, p.color, p.id, online = false, open)
+            }
+        }
+    }
+}
+
+@Composable
+private fun PersonRow(node: Node, title: String, color: Int, conv: String, online: Boolean, open: (String) -> Unit) {
+    Row(Modifier.fillMaxWidth().clickable { open(conv) }.padding(20.dp, 10.dp), verticalAlignment = Alignment.CenterVertically) {
+        Avatar(title, color, online)
+        Text(title, Modifier.weight(1f).padding(start = 14.dp), fontSize = 17.sp)
+        val unread = node.unread[conv] ?: 0
+        if (unread > 0) {
+            Text("$unread", Modifier.clip(CircleShape).background(Palette.accent).padding(8.dp, 2.dp), color = Color.Black, fontSize = 13.sp)
+        }
+    }
+}
+
+@Composable
+private fun Avatar(name: String, color: Int, online: Boolean) {
+    Box {
+        Box(Modifier.size(40.dp).clip(CircleShape).background(Palette.color(color)), contentAlignment = Alignment.Center) {
+            Text(initials(name), color = Color.Black, fontWeight = FontWeight.SemiBold)
+        }
+        if (online) Box(Modifier.size(12.dp).align(Alignment.BottomEnd).clip(CircleShape).background(Palette.online))
+    }
+}
+
+private fun initials(name: String): String =
+    name.trim().split(" ").filter { it.isNotEmpty() }.take(2).mapNotNull { it.firstOrNull() }.joinToString("").uppercase().ifEmpty { "?" }
+
+@Composable
+private fun Chat(node: Node, conv: String, back: () -> Unit) {
+    var draft by rememberSaveable(conv) { mutableStateOf("") }
+    val messages = node.messages.filter { it.conv == conv }
+    val list = rememberLazyListState()
+    DisposableEffect(conv) {
+        node.showing = conv
+        node.unread.remove(conv)
+        onDispose { node.showing = null }
+    }
+    LaunchedEffect(messages.size) { if (messages.isNotEmpty()) list.animateScrollToItem(messages.size - 1) }
+    Column(Modifier.fillMaxSize().imePadding()) {
+        Row(Modifier.fillMaxWidth().padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            TextButton(back) { Text("‹ Back") }
+            Text(if (conv == "flat") "Everyone" else node.known[conv]?.name ?: "Chat", fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
+        }
+        LazyColumn(Modifier.weight(1f).padding(horizontal = 12.dp), state = list, verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            items(messages, key = { it.id }) { m -> Bubble(m, showSender = conv == "flat") }
+        }
+        Row(Modifier.fillMaxWidth().padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            OutlinedTextField(draft, { draft = it }, Modifier.weight(1f), placeholder = { Text("Message") }, maxLines = 5)
+            val canSend = node.canSend(conv) && draft.isNotBlank()
+            TextButton({ node.send(draft, conv); draft = "" }, enabled = canSend) { Text("Send") }
+        }
+    }
+}
+
+@Composable
+private fun Bubble(m: ChatMessage, showSender: Boolean) {
+    Column(Modifier.fillMaxWidth(), horizontalAlignment = if (m.outgoing) Alignment.End else Alignment.Start) {
+        if (showSender && !m.outgoing) Text(m.senderName, color = Palette.color(m.senderColor), fontSize = 12.sp)
+        Text(m.body, Modifier.widthIn(max = 300.dp).clip(RoundedCornerShape(16.dp))
+            .background(if (m.outgoing) Palette.outgoing else Palette.incoming).padding(12.dp, 8.dp))
+        m.status?.let { Text(it, color = Color.Gray, fontSize = 11.sp) }
+    }
+}
