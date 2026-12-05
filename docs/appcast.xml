@@ -3,16 +3,21 @@
   <channel>
     <title>Nextroom</title>
     <item>
-      <title>Nextroom 1.4.3</title>
-      <pubDate>Sat, 05 Dec 2026 09:16:09 +0000</pubDate>
-      <sparkle:version>10</sparkle:version>
-      <sparkle:shortVersionString>1.4.3</sparkle:shortVersionString>
+      <title>Nextroom 1.4.4</title>
+      <pubDate>Sat, 05 Dec 2026 10:12:35 +0000</pubDate>
+      <sparkle:version>11</sparkle:version>
+      <sparkle:shortVersionString>1.4.4</sparkle:shortVersionString>
       <sparkle:minimumSystemVersion>26.0</sparkle:minimumSystemVersion>
-      <description><![CDATA[<p>Mac: gentler reconnects.</p>
+      <description><![CDATA[<p>Read receipts, typing, call screen and file actions.</p>
 <ul>
-<li>The Mac now backs off the same way the phone does since 1.4.2: when another Mac or phone keeps closing the connection right after saying hello, it waits longer between tries, up to 30 seconds. A connection that held for more than 30 seconds reconnects within a second, as before.</li>
+<li>Ticks on your messages: one when sent, two when delivered, two blue when read. Every bubble shows its time, and bubbles get a tail and tighter grouping.</li>
+<li>"Typing…" with animated dots and a soft sound when the other person starts typing.</li>
+<li>Mac and phone icons next to people, so you can tell which device they're on.</li>
+<li>Image transfers show a thumbnail. On the Mac, click it for Quick Look. Transfer cards have a right-click menu (Open, Open With, Quick Look, Show in Finder, Copy, Copy Path, Details), and you can drop screenshot thumbnails and images from other apps into a chat.</li>
+<li>Android: a full-screen call screen with Mute, an audio menu (Phone, Speaker, headset) and a timer; the timer also shows in the call bar and the call notice. Contact photos on notices. New Settings and Profile pages, a Space section, and Settings › Check now for updates. Tap a received or sent file to open it; long-press for Open with, Share, Delete and Details.</li>
+<li>Protocol 4: typing and read frames are only sent to 1.4.4 or later, so older versions keep working, and the Mac now ignores message types it doesn't know instead of closing the link.</li>
 </ul>]]></description>
-      <enclosure url="https://github.com/thesouthwindin/nextroom/releases/download/v1.4.3/Nextroom-1.4.3.zip" sparkle:edSignature="PJq+wmR20CeaXMdeuAtIMug82O35tSsouSvr7VjU6EiG2k5xz7SDWfWQ3/84yR/yuq/OSkpJaugLSlsthqq9Ag==" length="16036779" type="application/octet-stream"/>
+      <enclosure url="https://github.com/thesouthwindin/nextroom/releases/download/v1.4.4/Nextroom-1.4.4.zip" sparkle:edSignature="sJ6nR4NS6Xx0hYI+WrKl74d+veQTvxsJYCpVmp9RQykwLZNwhiGcCnafXmLGERIJ5v8rpCjn40yoLWodvCYbCQ==" length="16137504" type="application/octet-stream"/>
     </item>
   </channel>
 </rss>
