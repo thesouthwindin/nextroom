@@ -16,7 +16,7 @@ class WireTest {
     private val fixtures = File("fixtures").listFiles { f -> f.extension == "json" }!!.sortedBy { it.name }
 
     @Test fun everyMacFrameRoundTrips() {
-        assertTrue("run `swift test` in Nextroom/ first", fixtures.size >= 16)
+        assertTrue("run `swift test` in Nextroom/ first", fixtures.size >= 18)
         val kinds = fixtures.map { file ->
             val bytes = file.readBytes()
             val frame = Wire.decode(bytes) ?: error("${file.name} did not decode")
@@ -26,7 +26,7 @@ class WireTest {
             assertTrue(file.name, same(Wire.json(decoded), Wire.json(frame)))
             frame::class
         }
-        assertEquals(16, kinds.toSet().size) // every Frame kind is covered
+        assertEquals(18, kinds.toSet().size) // every Frame kind is covered
     }
 
     @Test fun uuidsGoOutUppercaseLikeSwift() {

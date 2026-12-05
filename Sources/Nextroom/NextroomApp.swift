@@ -78,6 +78,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         NotificationCenter.default.addObserver(forName: NSWindow.didBecomeKeyNotification, object: nil, queue: .main) { _ in
             let model = AppModel.shared
             if model.mainWindowShowingChat, let conv = model.selection { model.markRead(conv) }
+            if let conv = model.miniConv, MiniChat.isKey(showing: conv) { model.markRead(conv) }
             model.updateDockIcon()
         }
         // After the window is gone, drop the Dock icon if the user asked for that.

@@ -3,6 +3,24 @@
 Each release has a version (what people see, e.g. 1.2.0) and a build number that goes up by one
 with every release and is never reused. Both are in `Resources/Info.plist`; `./release.sh` sets them.
 
+## 1.4.4
+
+Read receipts, typing, call screen and file actions.
+
+- Ticks on your messages: one when sent, two when delivered, two blue when read. Every bubble
+  shows its time, and bubbles get a tail and tighter grouping.
+- "Typing…" with animated dots and a soft sound when the other person starts typing.
+- Mac and phone icons next to people, so you can tell which device they're on.
+- Image transfers show a thumbnail. On the Mac, click it for Quick Look. Transfer cards have a
+  right-click menu (Open, Open With, Quick Look, Show in Finder, Copy, Copy Path, Details), and
+  you can drop screenshot thumbnails and images from other apps into a chat.
+- Android: a full-screen call screen with Mute, an audio menu (Phone, Speaker, headset) and a
+  timer; the timer also shows in the call bar and the call notice. Contact photos on notices.
+  New Settings and Profile pages, a Space section, and Settings › Check now for updates. Tap a
+  received or sent file to open it; long-press for Open with, Share, Delete and Details.
+- Protocol 4: typing and read frames are only sent to 1.4.4 or later, so older versions keep
+  working, and the Mac now ignores message types it doesn't know instead of closing the link.
+
 ## 1.4.3
 
 Mac: gentler reconnects.

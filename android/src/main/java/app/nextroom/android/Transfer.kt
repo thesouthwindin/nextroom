@@ -116,6 +116,8 @@ interface Saver {
      */
     fun open(path: String, from: Long): OutputStream
     fun publish()
+    /** The saved file for a path sent, once published (previews). */
+    fun saved(path: String): android.net.Uri? = null
     /** Deletes every file made so far; the saver can be used again. */
     fun discard()
     /** What the job's journal keeps so a resume reopens the same files. */

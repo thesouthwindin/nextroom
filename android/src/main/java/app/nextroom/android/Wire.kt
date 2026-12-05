@@ -13,7 +13,8 @@ import java.util.UUID
  * JSON is Swift's synthesized enum shape: {"case":{fields}}, UUIDs uppercase, Data as base64, nil left out.
  */
 sealed interface Frame {
-    data class Hello(val id: String, val name: String, val color: Int, val session: String, val version: Int) : Frame
+    /** platform (protocol 4+): "mac", "android" or "ios"; null from older builds. */
+    data class Hello(val id: String, val name: String, val color: Int, val session: String, val version: Int, val platform: String? = null) : Frame
     data class Profile(val name: String, val color: Int) : Frame
     /** dest is "flat" or the recipient's install ID; session is the recipient's session ID. */
     data class Msg(val id: UUID, val dest: String, val session: String, val body: String) : Frame
@@ -31,13 +32,19 @@ sealed interface Frame {
     data class VoiceSignal(val room: String, val kind: String, val sdp: String, val mid: String?, val line: Int?) : Frame
     /** Compared by JSON in tests: ByteArray has no value equality. */
     class Avatar(val jpeg: ByteArray?) : Frame
+    /** Protocol 4+: typing in dest ("flat" or the recipient's install ID); repeated while typing, lapses after a few seconds. */
+    data class Typing(val dest: String) : Frame
+    /** Protocol 4+: read receipts for these messages. */
+    data class Read(val ids: List<UUID>) : Frame
 }
 
 /** Versioned, length-prefixed frames: [version:1][length:4 big-endian][JSON]. */
 object Wire {
     const val VERSION = 1
-    /** Hello version. 3 = voice (WebRTC over voiceSignal) and photos, like Mac 1.3+; 1 was chat and files only. */
-    const val PROTOCOL = 3
+    /** Hello version. 4 = typing, read receipts, platform; 3 = voice (WebRTC over voiceSignal) and photos; 1 = chat and files only. */
+    const val PROTOCOL = 4
+    const val PLATFORM = "android"
+    const val MAX_READ_IDS = 200 // the Mac's Wire.maxReadIDs
     const val MAX_FRAME = 16 * 1024
     const val MAX_TEXT = 8 * 1024
     const val MAX_OFFER_NAMES = 10 // the Mac's Wire.maxOfferNames
@@ -61,7 +68,7 @@ object Wire {
     fun json(frame: Frame): JSONObject {
         val (key, o) = when (frame) {
             is Frame.Hello -> "hello" to JSONObject().put("id", frame.id).put("name", frame.name).put("color", frame.color)
-                .put("session", frame.session).put("version", frame.version)
+                .put("session", frame.session).put("version", frame.version).putOpt("platform", frame.platform)
             is Frame.Profile -> "profile" to JSONObject().put("name", frame.name).put("color", frame.color)
             is Frame.Msg -> "msg" to JSONObject().put("id", frame.id.wire()).put("dest", frame.dest)
                 .put("session", frame.session).put("body", frame.body)
@@ -82,6 +89,8 @@ object Wire {
             is Frame.VoiceSignal -> "voiceSignal" to JSONObject().put("room", frame.room).put("kind", frame.kind)
                 .put("sdp", frame.sdp).putOpt("mid", frame.mid).putOpt("line", frame.line)
             is Frame.Avatar -> "avatar" to JSONObject().putOpt("jpeg", frame.jpeg?.let { Base64.getEncoder().encodeToString(it) })
+            is Frame.Typing -> "typing" to JSONObject().put("dest", frame.dest)
+            is Frame.Read -> "read" to JSONObject().put("ids", JSONArray(frame.ids.map { it.wire() }))
         }
         return JSONObject().put(key, o)
     }
@@ -92,7 +101,8 @@ object Wire {
         val key = outer.keys().next()
         val o = outer.getJSONObject(key)
         return when (key) {
-            "hello" -> Frame.Hello(o.getString("id"), o.getString("name"), o.getInt("color"), o.getString("session"), o.getInt("version"))
+            "hello" -> Frame.Hello(o.getString("id"), o.getString("name"), o.getInt("color"), o.getString("session"), o.getInt("version"),
+                o.maybeString("platform"))
             "profile" -> Frame.Profile(o.getString("name"), o.getInt("color"))
             "msg" -> Frame.Msg(o.uuid("id"), o.getString("dest"), o.getString("session"), o.getString("body"))
             "ack" -> Frame.Ack(o.uuid("id"))
@@ -112,6 +122,8 @@ object Wire {
             "voiceSignal" -> Frame.VoiceSignal(o.getString("room"), o.getString("kind"), o.getString("sdp"),
                 o.maybeString("mid"), o.maybeInt("line"))
             "avatar" -> Frame.Avatar(o.maybeString("jpeg")?.let { Base64.getDecoder().decode(it) })
+            "typing" -> Frame.Typing(o.getString("dest"))
+            "read" -> o.getJSONArray("ids").let { a -> Frame.Read(List(minOf(a.length(), MAX_READ_IDS)) { UUID.fromString(a.getString(it)) }) }
             else -> null
         }
     }

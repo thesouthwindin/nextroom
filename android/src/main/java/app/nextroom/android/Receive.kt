@@ -58,6 +58,11 @@ class FileTransfer(val offer: Frame.Offer, val peerId: String, val peerName: Str
     var saver: Saver? = null
     /** Progress and the end (true), for the job's notification. */
     var watcher: ((done: Long, ended: Boolean) -> Unit)? = null
+    /** A single file, sent from another app or received and saved: tap opens it, long-press shares or deletes it. */
+    var file by mutableStateOf(if (outgoing && shared.size == 1 && entries.size == 1) shared[0] else null)
+    /** That file when it's an image: shown in its card and opened full screen. */
+    val image: Uri? get() = file?.takeIf { isImageName(offer.names.singleOrNull() ?: "") }
+    val time = System.currentTimeMillis()
 
     companion object { const val WAITING = "Waiting to be accepted" }
 }
@@ -213,8 +218,11 @@ class Receiver(private val node: Node, private val t: FileTransfer, private val 
         val all = sockets.toList()
         handler.postDelayed({ thread { all.forEach { runCatching { it.close() } } } }, 1000)
         val done = stream.received
+        // One received file: its card opens it (FileTransfer.file); a folder has no single file.
+        val file = if (reason == null && !paused && t.offer.itemCount == 1) t.offer.names.singleOrNull()?.let { saver.saved(it) } else null
         node.post {
             t.done = done
+            if (file != null) t.file = file
             node.transferEnded(t, this, reason ?: "Saved to ${(saver as? TreeSaver)?.label ?: "Downloads/Nextroom"}", paused)
         }
     }
@@ -282,6 +290,8 @@ class MediaSaver(private val resolver: ContentResolver, state: JSONObject? = nul
         for (uri in made.values) resolver.update(uri, visible, null, null)
     }
 
+    override fun saved(path: String) = made[path]
+
     override fun discard() {
         for (uri in made.values) runCatching { resolver.delete(uri, null, null) }
         made.clear()
@@ -320,8 +330,11 @@ class TreeSaver(private val resolver: ContentResolver, private val tree: Uri, va
     }
 
     override fun publish() {
-        for ((path, uri) in made) DocumentsContract.renameDocument(resolver, uri, path.substringAfterLast('/'))
+        // A rename can give the document a new URI: keep it for previews.
+        for ((path, uri) in made.toList()) DocumentsContract.renameDocument(resolver, uri, path.substringAfterLast('/'))?.let { made[path] = it }
     }
+
+    override fun saved(path: String) = made[path]
 
     override fun discard() {
         for (uri in made.values) runCatching { DocumentsContract.deleteDocument(resolver, uri) }
@@ -443,3 +456,6 @@ class TransferJob : JobService() {
         }
     }
 }
+
+/** By extension, like the Mac's UTType check: what BitmapFactory can show. */
+fun isImageName(name: String) = name.substringAfterLast('.', "").lowercase() in setOf("jpg", "jpeg", "png", "gif", "webp", "heic", "heif", "bmp")

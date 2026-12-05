@@ -131,7 +131,8 @@ extension AppModel {
                         onClose: { [weak self] link in self?.closed(link) })
         pending[ObjectIdentifier(link)] = link
         link.start()
-        link.send(.hello(id: installID, name: profile.name, color: profile.color, session: sessionID, version: Wire.protocolVersion))
+        link.send(.hello(id: installID, name: profile.name, color: profile.color, session: sessionID,
+                         version: Wire.protocolVersion, platform: Wire.platform))
     }
 
     private func closed(_ link: Link) {
@@ -162,8 +163,8 @@ extension AppModel {
     // MARK: Frames
 
     private func received(_ frame: Frame, on link: Link) {
-        if case .hello(let id, let name, let color, let session, let version) = frame {
-            return hello(link, id: id, name: name, color: color, session: session, version: version)
+        if case .hello(let id, let name, let color, let session, let version, let platform) = frame {
+            return hello(link, id: id, name: name, color: color, session: session, version: version, platform: platform)
         }
         guard let peer = link.peer, links[peer.id] === link else { return link.close() } // hello first
         switch frame {
@@ -200,10 +201,14 @@ extension AppModel {
             avatars[peer.id] = jpeg.flatMap(Avatar.checked)
         case .voiceLeave(let room):
             voiceLeft(room: room, from: peer)
+        case .typing(let dest):
+            typing(dest: dest, from: peer)
+        case .read(let ids):
+            readBy(peer.id, ids: ids)
         }
     }
 
-    private func hello(_ link: Link, id: String, name: String, color: Int, session: String, version: Int) {
+    private func hello(_ link: Link, id: String, name: String, color: Int, session: String, version: Int, platform: String?) {
         guard link.peer == nil, id != installID, Profile.isValid(name),
               link.expectedID == nil || link.expectedID == id else { return link.close() }
         if let existing = links[id] {
@@ -219,7 +224,8 @@ extension AppModel {
             return link.close()
         }
         if pins[id] == nil { pins[id] = key }
-        let peer = Peer(id: id, name: Profile.clean(name), color: color, sessionID: session, version: version)
+        let peer = Peer(id: id, name: Profile.clean(name), color: color, sessionID: session, version: version,
+                        platform: platform.map { String($0.prefix(16)) })
         link.peer = peer
         pending[ObjectIdentifier(link)] = nil
         links[id] = link

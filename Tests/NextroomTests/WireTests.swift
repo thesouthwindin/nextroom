@@ -195,7 +195,9 @@ final class WireTests: XCTestCase {
         let id = UUID(uuidString: "6F9619FF-8B86-4011-B42D-00C04FC964FF")!
         let samples: [(String, Frame)] = [
             ("hello", .hello(id: "0b6c2a8e-31f4-4c5e-9d0a-5e1f2b3c4d5e", name: "Mira López", color: 3,
-                             session: "A1B2C3D4-0000-4000-8000-000000000001", version: 3)),
+                             session: "A1B2C3D4-0000-4000-8000-000000000001", version: 4, platform: "mac")),
+            ("hello-v3", .hello(id: "0b6c2a8e-31f4-4c5e-9d0a-5e1f2b3c4d5e", name: "Mira", color: 0,
+                                session: "A1B2C3D4-0000-4000-8000-000000000001", version: 3)),
             ("profile", .profile(name: "Mira ✨", color: 1)),
             ("msg", .msg(id: id, dest: "flat", session: "A1B2C3D4-0000-4000-8000-000000000001",
                          body: "Quote \" slash / back \\ tab\t newline\n emoji 🎬 é")),
@@ -216,8 +218,10 @@ final class WireTests: XCTestCase {
             ("voiceSignal-offer", .voiceSignal(room: "flat", kind: "offer", sdp: "v=0\r\n", mid: nil, line: nil)),
             ("avatar", .avatar(jpeg: Data([0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10]))),
             ("avatar-removed", .avatar(jpeg: nil)),
+            ("typing", .typing(dest: "flat")),
+            ("read", .read(ids: [id, UUID(uuidString: "00000000-0000-4000-8000-000000000002")!])),
         ]
-        XCTAssertEqual(Set(samples.map { Self.caseName($0.1) }).count, 16) // every case has a fixture
+        XCTAssertEqual(Set(samples.map { Self.caseName($0.1) }).count, 18) // every case has a fixture
         let dir = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
             .appending(path: "../../android/fixtures").standardized
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
@@ -304,6 +308,8 @@ final class WireTests: XCTestCase {
         case .voiceLeave: "voiceLeave"
         case .voiceSignal: "voiceSignal"
         case .avatar: "avatar"
+        case .typing: "typing"
+        case .read: "read"
         }
     }
 

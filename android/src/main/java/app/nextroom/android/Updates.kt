@@ -29,20 +29,33 @@ object Updates {
     var downloading by mutableStateOf(false)
     private val main by lazy { Handler(Looper.getMainLooper()) } // lazy: JVM tests have no main looper
 
-    /** On open, at most once a day (like Sparkle). `feed` replaces GitHub: test seam, debuggable builds only. */
-    fun check(context: Context, feed: String? = null) {
+    var checking by mutableStateOf(false)
+
+    /**
+     * On open, at most once a day (like Sparkle); `manual` (Settings › Check for updates) checks now and says the outcome.
+     * `feed` replaces GitHub: test seam, debuggable builds only.
+     */
+    fun check(context: Context, feed: String? = null, manual: Boolean = false) {
         val prefs = context.getSharedPreferences("nextroom", Context.MODE_PRIVATE)
         val now = System.currentTimeMillis()
-        if (feed == null && now - prefs.getLong("updateChecked", 0) < DAY) return
+        if (checking || (!manual && feed == null && now - prefs.getLong("updateChecked", 0) < DAY)) return
         val mine = context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: return
+        val app = context.applicationContext
+        checking = true
         thread(name = "nextroom-update") {
-            try {
+            val outcome = try {
                 val release = parse(get(feed ?: FEED).bufferedReader().use { it.readText() })
                 prefs.edit().putLong("updateChecked", now).apply()
                 Log.i(TAG, "update check: latest ${release?.version ?: "has no APK"}, mine $mine")
-                if (release != null && newer(release.version, mine)) main.post { available = release }
+                if (release != null && newer(release.version, mine)) { main.post { available = release }; null }
+                else "Nextroom $mine is the latest version"
             } catch (e: Exception) {
                 Log.i(TAG, "update check failed: $e") // offline: try again next open
+                "Couldn’t check for updates"
+            }
+            main.post {
+                checking = false
+                if (manual && outcome != null) Toast.makeText(app, outcome, Toast.LENGTH_SHORT).show()
             }
         }
     }

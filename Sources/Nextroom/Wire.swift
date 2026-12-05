@@ -3,7 +3,8 @@ import Network
 
 /// Control frames on the chat link. File contents will use a separate connection (page 10).
 enum Frame: Codable, Equatable {
-    case hello(id: String, name: String, color: Int, session: String, version: Int)
+    /// platform (protocol 4+): "mac", "android" or "ios"; nil from older builds.
+    case hello(id: String, name: String, color: Int, session: String, version: Int, platform: String? = nil)
     case profile(name: String, color: Int)
     /// dest is "flat" or the recipient's install ID; session is the recipient's session ID.
     case msg(id: UUID, dest: String, session: String, body: String)
@@ -29,6 +30,10 @@ enum Frame: Codable, Equatable {
     case voiceSignal(room: String, kind: String, sdp: String, mid: String?, line: Int?)
     /// Protocol 3+: the sender's profile photo (small JPEG), or nil when removed.
     case avatar(jpeg: Data?)
+    /// Protocol 4+: the sender is typing in `dest` ("flat" or the recipient's install ID). Repeated while typing; lapses after a few seconds.
+    case typing(dest: String)
+    /// Protocol 4+: the recipient has seen these messages (read receipts).
+    case read(ids: [UUID])
 }
 
 enum WireError: Error { case tooLarge }
@@ -36,7 +41,9 @@ enum WireError: Error { case tooLarge }
 /// Versioned, length-prefixed frames: [version:1][length:4 big-endian][JSON].
 enum Wire {
     static let version: UInt8 = 1
-    static let protocolVersion = 3 // 2: native voice, 3: WebRTC voice and profile photos
+    static let protocolVersion = 4 // 2: native voice, 3: WebRTC voice and profile photos, 4: typing, read receipts, platform
+    static let platform = "mac"
+    static let maxReadIDs = 200 // keeps a read frame well under maxFrame
     static let maxFrame = 16 * 1024
     static let maxText = 8 * 1024
     static let headerSize = 5
@@ -118,9 +125,11 @@ final class Link {
     private func readBody(_ length: Int) {
         connection.receive(minimumIncompleteLength: length, maximumLength: length) { [weak self] data, _, _, error in
             guard let self, !self.closed else { return }
-            guard error == nil, let data, data.count == length, let frame = try? Wire.decode(data) else { return self.close() }
+            guard error == nil, let data, data.count == length else { return self.close() }
             self.lastSeen = Date()
-            self.onFrame(self, frame)
+            if let frame = try? Wire.decode(data) { self.onFrame(self, frame) }
+            // A frame kind from a newer build is skipped (1.0–1.4.3 closed the link); anything that isn't JSON still closes it.
+            else if !((try? JSONSerialization.jsonObject(with: data)) is [String: Any]) { return self.close() }
             self.readHeader()
         }
     }

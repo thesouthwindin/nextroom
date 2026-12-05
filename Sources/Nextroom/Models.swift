@@ -42,6 +42,9 @@ struct Peer: Identifiable, Equatable {
     var sessionID: String
     /// Hello protocol version; voice frames go only to peers at 2 or later (older builds close on unknown frames).
     var version = 1
+    /// "mac", "android" or "ios" from the hello (protocol 4+); nil from older builds.
+    var platform: String?
+    var mobile: Bool { platform == "android" || platform == "ios" }
     var shortID: String { String(id.prefix(4)).uppercased() }
 }
 
@@ -64,14 +67,18 @@ struct ChatMessage: Identifiable {
     /// Outgoing only: recipient install ID -> their session ID when sent.
     var recipients: [String: String] = [:]
     var acked: Set<String> = []
+    /// Recipients that sent a read receipt (protocol 4+).
+    var read: Set<String> = []
     /// True once the five-second delivery window has passed.
     var settled = false
 
     var fullyDelivered: Bool { acked.count >= recipients.count }
+    var fullyRead: Bool { !recipients.isEmpty && read.count >= recipients.count }
 
     var statusText: String? {
         guard outgoing else { return nil }
         let total = recipients.count, done = acked.count
+        if fullyRead { return "Read" }
         if done >= total { return conv == .flat && total > 1 ? "Delivered to \(total)" : "Delivered" }
         if !settled { return "Sending…" }
         if done == 0 { return "Unconfirmed" }

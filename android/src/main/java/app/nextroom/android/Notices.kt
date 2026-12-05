@@ -40,7 +40,7 @@ object Sounds {
 }
 
 /** A line in a conversation's notice; sender null = this phone (a reply). */
-class NoticeLine(val sender: String?, val text: String, val time: Long = System.currentTimeMillis())
+class NoticeLine(val sender: String?, val text: String, val time: Long = System.currentTimeMillis(), val photo: ByteArray? = null)
 
 private fun Node.channel(id: String, name: String, usage: Int): String {
     val manager = app.getSystemService(NotificationManager::class.java)
@@ -63,8 +63,11 @@ private fun Node.opener(conv: String): PendingIntent {
  * the Mac's. The lock screen gets the generic one when Android hides sensitive content. Reply works either way.
  * `quiet`: an update after a reply, no sound.
  */
-internal fun Node.notifyMessage(conv: String, sender: String, text: String, generic: String = "New message in Nextroom", quiet: Boolean = false) {
-    if (!quiet) noticeLines.getOrPut(conv) { ArrayList() }.apply { add(NoticeLine(sender, text)); while (size > 8) removeAt(0) }
+internal fun Node.notifyMessage(conv: String, sender: String, text: String, generic: String = "New message in Nextroom", quiet: Boolean = false,
+                                senderId: String? = null) {
+    if (!quiet) noticeLines.getOrPut(conv) { ArrayList() }.apply {
+        add(NoticeLine(sender, text, photo = senderId?.let { avatars[it] })); while (size > 8) removeAt(0)
+    }
     fun base() = Notification.Builder(app, channel("chat", "Messages", AudioAttributes.USAGE_NOTIFICATION_COMMUNICATION_INSTANT))
         .setSmallIcon(R.drawable.ic_stat).setContentIntent(opener(conv)).setAutoCancel(true)
         .setCategory(Notification.CATEGORY_MESSAGE).setOnlyAlertOnce(quiet)
@@ -76,10 +79,12 @@ internal fun Node.notifyMessage(conv: String, sender: String, text: String, gene
             .addRemoteInput(RemoteInput.Builder(ReplyReceiver.KEY).setLabel("Reply").build())
             .setSemanticAction(Notification.Action.SEMANTIC_ACTION_REPLY).build())
     if (previews) {
-        val style = Notification.MessagingStyle(Person.Builder().setName("You").build())
-        if (conv == "flat") style.setConversationTitle("Everyone").setGroupConversation(true)
+        val style = Notification.MessagingStyle(Person.Builder().setName("You").setIcon(photo?.let { Icon.createWithData(it, 0, it.size) }).build())
+        if (conv == "flat") style.setConversationTitle(spaceTitle).setGroupConversation(true)
         val people = HashMap<String, Person>()
-        for (l in noticeLines[conv].orEmpty()) style.addMessage(l.text, l.time, l.sender?.let { people.getOrPut(it) { Person.Builder().setName(it).build() } })
+        for (l in noticeLines[conv].orEmpty()) style.addMessage(l.text, l.time, l.sender?.let {
+            people.getOrPut(it) { Person.Builder().setName(it).setIcon(l.photo?.let { p -> Icon.createWithData(p, 0, p.size) }).build() }
+        })
         b.setStyle(style)
     } else b.setContentTitle("Nextroom").setContentText(generic)
     runCatching { app.getSystemService(NotificationManager::class.java).notify(conv.hashCode(), b.build()) } // no POST_NOTIFICATIONS grant: unread badge only

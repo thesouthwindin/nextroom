@@ -1,4 +1,5 @@
 import SwiftUI
+import QuickLook
 
 /// The drop window: Finder service, folder buttons, roster drops and the chat + button all open this.
 struct SendView: View {
@@ -112,8 +113,17 @@ private struct TransferCard<Content: View>: View {
     let names: [String]
     let count: Int
     let bytes: Int64
+    var thumbnail: CGImage?
+    /// Opens the file in Quick Look (a received or sent image).
+    var preview: URL?
+    /// The files on this Mac (sent originals, or the received item once saved), for the right-click menu.
+    var files: [URL] = []
+    var person = ""
+    var date = Date()
     @ViewBuilder let content: Content
     @Environment(\.colorSchemeContrast) private var contrast
+    @State private var looking: URL?
+    @State private var details = false
 
     private var title: String {
         guard let first = names.first else { return "Files" }
@@ -124,6 +134,17 @@ private struct TransferCard<Content: View>: View {
         HStack {
             if outgoing { Spacer(minLength: 40) }
             VStack(alignment: .leading, spacing: 8) {
+                if let thumbnail {
+                    Image(decorative: thumbnail, scale: 2)
+                        .resizable().scaledToFit()
+                        .frame(maxWidth: 276, maxHeight: 220)
+                        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                        .contentShape(Rectangle())
+                        .onTapGesture { looking = preview }
+                        .help("Preview")
+                        .accessibilityAddTraits(.isButton)
+                        .accessibilityLabel("Preview \(title)")
+                }
                 HStack(spacing: 10) {
                     Image(systemName: outgoing ? "arrow.up.doc.fill" : "arrow.down.doc.fill")
                         .font(.system(size: 20)).foregroundStyle(Palette.accent).frame(width: 26)
@@ -141,10 +162,68 @@ private struct TransferCard<Content: View>: View {
             .background(outgoing ? Palette.outgoing.opacity(0.6) : Palette.incoming,
                         in: RoundedRectangle(cornerRadius: 14, style: .continuous))
             .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(.white.opacity(contrast == .increased ? 0.6 : 0.06)))
+            .contextMenu { if !files.isEmpty { fileMenu } }
+            .popover(isPresented: $details, arrowEdge: outgoing ? .leading : .trailing) { detailsView }
             if !outgoing { Spacer(minLength: 40) }
         }
+        .quickLookPreview($looking)
         .accessibilityElement(children: .contain)
         .accessibilityLabel("\(outgoing ? "Sending" : "Receiving") \(title), \(Inventory.bytes(bytes))")
+    }
+
+    @ViewBuilder private var fileMenu: some View {
+        let workspace = NSWorkspace.shared
+        Button("Open") { files.forEach { workspace.open($0) } }
+        if files.count == 1, let file = files.first {
+            let apps = workspace.urlsForApplications(toOpen: file)
+            if !apps.isEmpty {
+                Menu("Open With") {
+                    ForEach(apps, id: \.self) { app in
+                        Button {
+                            workspace.open([file], withApplicationAt: app, configuration: NSWorkspace.OpenConfiguration())
+                        } label: {
+                            Label { Text(FileManager.default.displayName(atPath: app.path)) } icon: {
+                                Image(nsImage: workspace.icon(forFile: app.path))
+                            }
+                        }
+                    }
+                }
+            }
+            Button("Quick Look") { looking = file }
+        }
+        Button("Show in Finder") { workspace.activateFileViewerSelecting(files) }
+        Divider()
+        Button("Copy") {
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.writeObjects(files as [NSURL])
+        }
+        Button("Copy Path") {
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString(files.map(\.path).joined(separator: "\n"), forType: .string)
+        }
+        Divider()
+        Button("Details…") { details = true }
+    }
+
+    private var detailsView: some View {
+        let first = files.first
+        let kind = files.count == 1
+            ? (try? first?.resourceValues(forKeys: [.localizedTypeDescriptionKey]))??.localizedTypeDescription
+            : "\(count) items"
+        return Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 6) {
+            GridRow { Text("Name").foregroundStyle(.secondary); Text(title).textSelection(.enabled) }
+            if let kind { GridRow { Text("Kind").foregroundStyle(.secondary); Text(kind) } }
+            GridRow { Text("Size").foregroundStyle(.secondary); Text(Inventory.bytes(bytes)) }
+            if !person.isEmpty { GridRow { Text(outgoing ? "To" : "From").foregroundStyle(.secondary); Text(person) } }
+            GridRow { Text(outgoing ? "Sent" : "Received").foregroundStyle(.secondary); Text(date.formatted(date: .abbreviated, time: .shortened)) }
+            GridRow(alignment: .top) {
+                Text("Where").foregroundStyle(.secondary)
+                Text(files.map(\.path).joined(separator: "\n")).textSelection(.enabled).lineLimit(6).truncationMode(.middle)
+            }
+        }
+        .font(.system(size: 12))
+        .padding(14)
+        .frame(width: 340, alignment: .leading)
     }
 }
 
@@ -168,12 +247,21 @@ struct JobProgress: View {
                         .buttonStyle(.plain).foregroundStyle(.secondary)
                         .accessibilityLabel("Cancel transfer")
                 }
-                HStack {
+                HStack(spacing: 10) {
                     Text("\(Inventory.bytes(job.done)) of \(Inventory.bytes(job.total))")
-                    Spacer()
-                    Text(job.state == .verifying ? "Verifying…" : speed)
+                    Spacer(minLength: 0)
+                    if job.state == .verifying {
+                        Text("Verifying…")
+                    } else {
+                        if let icon = viaIcon { Image(systemName: icon).help(job.via).accessibilityLabel(job.via) }
+                        if job.rate > 0 {
+                            Text(String(format: "%.0f Mbps", job.rate * 8 / 1_000_000))
+                            HStack(spacing: 3) { Image(systemName: "clock").accessibilityHidden(true); Text(eta) }
+                                .help("Time left").accessibilityLabel("\(eta) left")
+                        }
+                    }
                 }
-                .font(.system(size: 11)).foregroundStyle(.secondary)
+                .font(.system(size: 11)).monospacedDigit().foregroundStyle(.secondary)
             case .complete:
                 HStack {
                     Label("Complete", systemImage: "checkmark.circle.fill").font(.system(size: 11))
@@ -213,12 +301,19 @@ struct JobProgress: View {
         Text(text).font(.system(size: 11)).foregroundStyle(.secondary)
     }
 
-    private var speed: String {
-        guard job.rate > 0 else { return job.via }
-        let mbps = String(format: "%.0f Mbps", job.rate * 8 / 1_000_000)
-        let left = Double(job.total - job.done) / job.rate
-        let eta = Duration.seconds(left).formatted(.units(allowed: [.hours, .minutes, .seconds], width: .abbreviated, maximumUnitCount: 2))
-        return ([mbps, job.via, "\(eta) left"].filter { !$0.isEmpty }).joined(separator: " · ")
+    private var viaIcon: String? {
+        switch job.via {
+        case "Direct Wi-Fi": "point.3.connected.trianglepath.dotted"
+        case "Wi-Fi": "wifi"
+        case "Ethernet": "cable.connector.horizontal"
+        case "This Mac": "laptopcomputer"
+        default: nil
+        }
+    }
+
+    private var eta: String {
+        let left = Double(job.total - job.done) / max(job.rate, 1)
+        return Duration.seconds(left).formatted(.units(allowed: [.hours, .minutes, .seconds], width: .narrow, maximumUnitCount: 2))
     }
 }
 
@@ -228,7 +323,10 @@ struct IncomingCard: View {
 
     var body: some View {
         let online = model.isOnline(offer.peerID)
-        TransferCard(outgoing: false, names: offer.names, count: offer.itemCount, bytes: offer.totalBytes) {
+        let job = model.jobs[offer.id]
+        TransferCard(outgoing: false, names: offer.names, count: offer.itemCount, bytes: offer.totalBytes,
+                     thumbnail: job?.thumbnail, preview: job?.published.map(model.previewable),
+                     files: job?.published.map { [model.previewable($0)] } ?? [], person: offer.senderName, date: offer.date) {
             switch offer.state {
             case .waiting:
                 HStack(spacing: 4) {
@@ -257,10 +355,13 @@ struct IncomingCard: View {
 struct OutgoingCard: View {
     @Environment(AppModel.self) private var model
     let offer: OutgoingOffer
+    @State private var thumbnail: CGImage?
 
     var body: some View {
         let name = model.known[offer.peerID].map(model.displayName) ?? (offer.peerName.isEmpty ? "them" : offer.peerName)
-        TransferCard(outgoing: true, names: offer.names, count: offer.names.count, bytes: offer.totalBytes) {
+        TransferCard(outgoing: true, names: offer.names, count: offer.names.count, bytes: offer.totalBytes,
+                     thumbnail: thumbnail, preview: offer.urls.count == 1 ? offer.urls[0] : nil,
+                     files: offer.urls, person: name, date: offer.date) {
             if offer.state == .accepted, let job = model.jobs[offer.id] {
                 JobProgress(job: job, incoming: false, peerID: offer.peerID)
             } else {
@@ -270,6 +371,11 @@ struct OutgoingCard: View {
                     if offer.state == .waiting { Button("Cancel") { model.cancelOffer(offer) }.controlSize(.small) }
                 }
             }
+        }
+        .task(id: offer.id) {
+            guard offer.urls.count == 1 else { return }
+            let url = offer.urls[0]
+            thumbnail = await Task.detached(priority: .utility) { Thumbnail.make(url) }.value
         }
     }
 

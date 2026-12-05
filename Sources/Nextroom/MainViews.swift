@@ -94,6 +94,7 @@ struct PersonRow: View {
         HStack(spacing: 8) {
             AvatarView(name: peer.name, color: peer.color, id: peer.id, size: 24, online: online)
             Text(model.displayName(peer)).lineLimit(1)
+            PlatformMark(peer: peer)
             InCallMark(conv: .direct(peer.id))
         }
         .badge(unread)
@@ -104,6 +105,21 @@ struct PersonRow: View {
         }
         .accessibilityElement(children: .combine)
         .accessibilityLabel("\(model.displayName(peer)), \(online ? "Online" : "Offline")\(unread > 0 ? ", \(unread) unread" : "")")
+    }
+}
+
+/// A small phone or computer next to a name, so you know where your message lands. Nothing for builds before 1.4.4.
+struct PlatformMark: View {
+    let peer: Peer
+
+    var body: some View {
+        if let platform = peer.platform {
+            Image(systemName: platform == "android" ? "smartphone" : platform == "ios" ? "iphone" : "laptopcomputer")
+                .font(.system(size: 10))
+                .foregroundStyle(.secondary)
+                .help(peer.mobile ? "On a phone" : "On a computer")
+                .accessibilityLabel(peer.mobile ? "Phone" : "Computer")
+        }
     }
 }
 

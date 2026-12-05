@@ -1,4 +1,6 @@
 import Foundation
+import ImageIO
+import UniformTypeIdentifiers
 import Network
 import CryptoKit
 
@@ -22,6 +24,8 @@ final class TransferJob {
     var state: JobState = .connecting
     var skipped = 0
     var published: URL?
+    /// A single received image: a small preview for its card.
+    var thumbnail: CGImage?
     /// Sender: the original items can't be found; offer Locate.
     var needsLocate = false
     /// The network the transfer runs over, e.g. "Ethernet" or "Wi-Fi".
@@ -864,7 +868,8 @@ final class TransferReceiver {
             goodput=\(Metrics.mbps(total - self.resumedFrom, elapsed), format: .fixed(precision: 1), privacy: .public) \
             peakMB=\(Metrics.peakMemoryMB(), format: .fixed(precision: 1), privacy: .public)
             """)
-        DispatchQueue.main.async { self.reporter.job.published = published }
+        let thumbnail = tops.count == 1 && tops[0].k == .file ? Thumbnail.make(published) : nil
+        DispatchQueue.main.async { self.reporter.job.published = published; self.reporter.job.thumbnail = thumbnail }
         end(.complete)
     }
 
@@ -905,5 +910,17 @@ final class TransferReceiver {
         reporter.state(state)
         DispatchQueue.main.async { self.onEnd(state) }
         queue.asyncAfter(deadline: .now() + 0.5) { self.connection?.cancel() }
+    }
+}
+
+/// Small previews of image files for transfer cards (ImageIO: no full decode of big photos).
+enum Thumbnail {
+    static func make(_ url: URL, maxPixels: Int = 640) -> CGImage? {
+        guard UTType(filenameExtension: url.pathExtension)?.conforms(to: .image) == true,
+              let source = CGImageSourceCreateWithURL(url as CFURL, nil) else { return nil }
+        let options: [CFString: Any] = [kCGImageSourceCreateThumbnailFromImageAlways: true,
+                                        kCGImageSourceCreateThumbnailWithTransform: true,
+                                        kCGImageSourceThumbnailMaxPixelSize: maxPixels]
+        return CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary)
     }
 }

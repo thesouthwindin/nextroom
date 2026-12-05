@@ -34,6 +34,8 @@ final class AppModel {
     var drafts: [Conv: String] = [:]
     var known: [String: Peer] = [:]
     var links: [String: Link] = [:]
+    /// Who is typing where (install ID -> last typing frame), cleared after a few seconds or by their message.
+    var typingNow: [Conv: [String: Date]] = [:]
     var editingProfile = false
     var notificationStatus: UNAuthorizationStatus = .notDetermined
     var loginItemStatus: SMAppService.Status = SMAppService.mainApp.status
@@ -46,6 +48,10 @@ final class AppModel {
     @ObservationIgnored var listed: [String: NWEndpoint] = [:]
     @ObservationIgnored var backoff: [String: (attempts: Int, next: Date)] = [:]
     @ObservationIgnored var seen: Set<UUID> = []
+    /// Incoming messages not yet on screen: their read receipts go out when the conversation is viewed.
+    @ObservationIgnored var unreadIDs: [Conv: [(peer: String, id: UUID)]] = [:]
+    @ObservationIgnored var lastTypingSent: [Conv: Date] = [:]
+    @ObservationIgnored var previewScope: URL?
     @ObservationIgnored var pathMonitor: NWPathMonitor?
     @ObservationIgnored var pathUp = true
     /// Set by an always-present view (the menu bar label) so the model can open scenes by ID.
@@ -166,6 +172,7 @@ final class AppModel {
         all.forEach { $0.close() }
         listed = [:]; backoff = [:]; seen = []
         messages = [:]; unread = [:]; drafts = [:]; known = [:]; voiceIn = [:]; avatars = [:]
+        typingNow = [:]; unreadIDs = [:]; lastTypingSent = [:]
         pauseAllJobs("Paused while offline.")
         MiniChat.close()
         online = false
@@ -174,7 +181,7 @@ final class AppModel {
 
     func open(_ conv: Conv) {
         selection = conv
-        unread[conv] = nil
+        markRead(conv)
         MiniChat.close()
         show("main")
         NSApp.activate()
@@ -241,7 +248,22 @@ final class AppModel {
         NSApp.windows.contains { $0.identifier?.rawValue.hasPrefix("main") == true && $0.isVisible && !$0.isMiniaturized }
     }
 
-    func markRead(_ conv: Conv) { unread[conv] = nil }
+    /// Received files in a folder the user chose need its security scope for Quick Look; Downloads needs nothing.
+    /// shortcut: the scope stays open for the rest of the run; fine for one folder, revisit if the folder changes often.
+    func previewable(_ url: URL) -> URL {
+        if previewScope == nil, let data = defaults.data(forKey: "destination.bookmark") {
+            var stale = false
+            if let folder = try? URL(resolvingBookmarkData: data, options: .withSecurityScope, relativeTo: nil, bookmarkDataIsStale: &stale),
+               folder.startAccessingSecurityScopedResource() { previewScope = folder }
+        }
+        return url
+    }
+
+    func markRead(_ conv: Conv) {
+        unread[conv] = nil
+        guard let pendingIDs = unreadIDs.removeValue(forKey: conv) else { return }
+        sendRead(Dictionary(grouping: pendingIDs, by: \.peer).mapValues { $0.map(\.id) })
+    }
 
     /// Without this, a Nextroom with no window open gets App Nap: throttled CPU and disk I/O
     /// slow transfers to a crawl. Held while any transfer connection is running.

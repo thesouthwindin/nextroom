@@ -7,6 +7,8 @@ import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
+import android.graphics.drawable.Icon
+import android.os.SystemClock
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
@@ -43,7 +45,12 @@ class VoiceState(val conv: String) {
     var muted by mutableStateOf(true)
     /** Unmute was refused: microphone access is off. */
     var micBlocked by mutableStateOf(false)
-    var speaker by mutableStateOf(false)
+    /** Where the call plays: "auto" (a headset if one is connected, else the earpiece), "earpiece", "speaker" or "headset". */
+    var output by mutableStateOf("auto")
+    /** The connected headset's name (Bluetooth or wired), or null. */
+    var headset by mutableStateOf<String?>(null)
+    /** When the other side first joined (elapsedRealtime), for the call timer. */
+    var connectedAt by mutableStateOf<Long?>(null)
 }
 
 object Rooms {
@@ -78,7 +85,8 @@ fun Node.joinVoice(conv: String) {
             is VoiceEngine.Signal.Candidate -> Frame.VoiceSignal(room, "candidate", signal.sdp, signal.mid, signal.line)
         })
     }
-    voice = VoiceState(conv)
+    voice = VoiceState(conv).apply { if (voiceMembers(conv).isNotEmpty()) connectedAt = SystemClock.elapsedRealtime() }
+    voiceEngine?.let { e -> e.onHeadset = { name -> voice?.headset = name }; e.output = "auto" } // routes again, reporting the headset
     if (conv != "flat") clearNotice(callKey(conv))
     for (link in voiceLinks(conv)) link.send(Frame.VoiceJoin(Rooms.room(conv), 0))
     reconcileVoice()
@@ -116,10 +124,10 @@ fun Node.setMuted(on: Boolean) {
     CallService.refresh(app)
 }
 
-fun Node.setSpeaker(on: Boolean) {
+fun Node.setOutput(output: String) {
     val v = voice ?: return
-    v.speaker = on
-    voiceEngine?.speaker = on
+    v.output = output
+    voiceEngine?.output = output
 }
 
 fun Node.voiceJoined(room: String, peer: Peer) {
@@ -127,6 +135,7 @@ fun Node.voiceJoined(room: String, peer: Peer) {
     val conv = Rooms.conv(room, peer.id)
     val wasIn = voiceIn[peer.id] == conv
     voiceIn[peer.id] = conv
+    voice?.takeIf { it.conv == conv && it.connectedAt == null }?.let { it.connectedAt = SystemClock.elapsedRealtime(); CallService.refresh(app) }
     if (!wasIn && conv != "flat" && voice?.conv != conv) notifyCall(callKey(peer.id), peer.name)
     reconcileVoice()
 }
@@ -202,8 +211,10 @@ class VoiceEngine(context: Context, private val deliver: (String, Signal) -> Uni
         override fun onAudioDevicesAdded(added: Array<out AudioDeviceInfo>) = route()
         override fun onAudioDevicesRemoved(removed: Array<out AudioDeviceInfo>) = route()
     }
-    var speaker = false
-        set(on) { field = on; route() }
+    var output = "auto"
+        set(v) { field = v; route() }
+    /** Told about the connected headset's name (or null) whenever devices change. Main thread. */
+    var onHeadset: (String?) -> Unit = {}
     private val stats = object : Runnable {
         override fun run() { logStats(); main.postDelayed(this, 10_000) }
     }
@@ -231,18 +242,23 @@ class VoiceEngine(context: Context, private val deliver: (String, Signal) -> Uni
         wifi.release()
     }
 
-    /** A headset wins, then the speaker if chosen, else the earpiece. */
+    /** The user's choice if that device is there; otherwise a headset wins, else the earpiece. */
     private fun route() {
         if (stopped) return
         if (Build.VERSION.SDK_INT < 31) {
             // shortcut: Android 10–11 only get the speaker switch (wired headsets route themselves); add Bluetooth SCO if anyone runs one.
-            @Suppress("DEPRECATION") run { audio.isSpeakerphoneOn = speaker }
+            @Suppress("DEPRECATION") run { audio.isSpeakerphoneOn = output == "speaker" }
             return
         }
         val list = audio.availableCommunicationDevices
         val headset = list.firstOrNull { it.type in HEADSETS }
-        val pick = if (speaker) list.firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER } ?: headset else headset
-            ?: list.firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_EARPIECE }
+        val earpiece = list.firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_EARPIECE }
+        val pick = when (output) {
+            "speaker" -> list.firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER }
+            "earpiece" -> earpiece
+            else -> null
+        } ?: headset ?: earpiece
+        onHeadset(headset?.productName?.toString()?.takeIf { it.isNotBlank() } ?: headset?.let { "Headset" })
         if (pick == null) audio.clearCommunicationDevice() else if (audio.communicationDevice?.id != pick.id) audio.setCommunicationDevice(pick)
         Log.i(TAG, "voice route ${pick?.type}")
     }
@@ -459,7 +475,7 @@ class CallService : Service() {
             val v = node.voice
             val title = when (val conv = v?.conv) {
                 null -> "Call"
-                "flat" -> "Voice in Everyone"
+                "flat" -> "Voice in ${node.spaceTitle}"
                 else -> "Call with ${node.known[conv]?.name ?: "someone"}"
             }
             fun action(name: String) = PendingIntent.getService(context, name.hashCode(),
@@ -472,6 +488,8 @@ class CallService : Service() {
                 .setContentText(if (v?.muted != false) "Muted" else "Microphone on")
                 .setOngoing(true)
                 .setContentIntent(PendingIntent.getActivity(context, 7, open, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT))
+            v?.connectedAt?.let { b.setUsesChronometer(true).setShowWhen(true).setWhen(System.currentTimeMillis() - (SystemClock.elapsedRealtime() - it)) }
+            node.avatars[v?.conv]?.takeIf { node.previews }?.let { b.setLargeIcon(Icon.createWithData(it, 0, it.size)) }
             if (context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
                 b.addAction(Notification.Action.Builder(null, if (v?.muted != false) "Unmute" else "Mute", action(MUTE)).build())
             }

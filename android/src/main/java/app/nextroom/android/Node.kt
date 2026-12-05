@@ -39,13 +39,21 @@ internal const val TAG = "Nextroom"
 private const val SERVICE = "_nextroom._tcp"
 internal val TLS13 = arrayOf("TLSv1.3")
 
-class Peer(val id: String, val name: String, val color: Int, val session: String, val version: Int)
+/** platform: "mac", "android" or "ios" from the hello (protocol 4+), null from older builds. */
+class Peer(val id: String, val name: String, val color: Int, val session: String, val version: Int, val platform: String? = null) {
+    val mobile get() = platform == "android" || platform == "ios"
+}
 
 /** conv is "flat" or the other person's install ID. */
 class ChatMessage(val id: UUID, val conv: String, val senderName: String, val senderColor: Int, val body: String,
                   val outgoing: Boolean, val recipients: Map<String, String> = emptyMap(),
-                  val transfer: FileTransfer? = null) {
+                  val transfer: FileTransfer? = null, val sender: String = "") {
+    val time = System.currentTimeMillis()
     val acked = mutableStateListOf<String>()
+    /** Recipients that sent a read receipt (protocol 4+). */
+    val read = mutableStateListOf<String>()
+    val delivered get() = acked.size >= recipients.size
+    val allRead get() = recipients.isNotEmpty() && read.size >= recipients.size
     /** True once the five-second delivery window has passed. */
     var settled by mutableStateOf(false)
 
@@ -56,6 +64,7 @@ class ChatMessage(val id: UUID, val conv: String, val senderName: String, val se
             val total = recipients.size
             val done = acked.size
             return when {
+                allRead -> "Read"
                 done >= total -> if (conv == "flat" && total > 1) "Delivered to $total" else "Delivered"
                 !settled -> "Sending…"
                 done == 0 -> "Unconfirmed"
@@ -111,6 +120,17 @@ class Node(context: Context) {
     internal var voiceEngine: VoiceEngine? = null
     /** The conversation on screen; it gets no unread count. */
     var showing: String? = null
+    /** (conv, install ID) -> when their last typing frame came; lapses after 5 s or with their message. */
+    val typing = mutableStateMapOf<Pair<String, String>, Long>()
+    /** What this phone calls the shared chat ("Everyone" by default), like the Mac's Settings › Space name. Local only. */
+    private var spaceNameOn by mutableStateOf(prefs.getString("spaceName", "")!!)
+    var spaceName: String
+        get() = spaceNameOn
+        set(v) { spaceNameOn = v.take(32); prefs.edit().putString("spaceName", spaceNameOn).apply() }
+    val spaceTitle get() = spaceName.trim().ifEmpty { "Everyone" }
+    /** Incoming messages not yet on screen: their read receipts go out when the conversation opens. */
+    private val unreadIds = HashMap<String, MutableList<Pair<String, UUID>>>()
+    private val lastTypingSent = HashMap<String, Long>()
 
     private var session = ""
     internal val links = HashMap<String, Link>()
@@ -171,7 +191,7 @@ class Node(context: Context) {
     }
 
     /** The conversation is open and the app is in front (a call keeps the node up in the background). */
-    private fun onScreen(conv: String) = showing == conv && (app as NextroomApp).visible > 0
+    internal fun onScreen(conv: String) = showing == conv && (app as NextroomApp).visible > 0
 
     // MARK: Session
 
@@ -214,7 +234,7 @@ class Node(context: Context) {
         server?.let { s -> thread { runCatching { s.close() } } }
         server = null
         (links.values + pending).toList().forEach { it.close() }
-        listed.clear(); backoff.clear()
+        listed.clear(); backoff.clear(); typing.clear(); unreadIds.clear()
         multicast?.release()
     }
 
@@ -319,7 +339,7 @@ class Node(context: Context) {
     private fun adopt(open: () -> SSLSocket, expectedId: String?) {
         val link = Link(open, expectedId, this)
         pending += link
-        link.start(Frame.Hello(installId, name, color, session, Wire.PROTOCOL))
+        link.start(Frame.Hello(installId, name, color, session, Wire.PROTOCOL, Wire.PLATFORM))
     }
 
     fun closed(link: Link) {
@@ -355,7 +375,7 @@ class Node(context: Context) {
         if (peer == null || links[peer.id] !== link) return link.close() // hello first
         when (frame) {
             is Frame.Profile -> if (validName(frame.name)) {
-                val updated = Peer(peer.id, frame.name.trim(), frame.color, peer.session, peer.version)
+                val updated = Peer(peer.id, frame.name.trim(), frame.color, peer.session, peer.version, peer.platform)
                 link.peer = updated; peers[peer.id] = updated; known[peer.id] = updated
             }
             is Frame.Msg -> incoming(frame, peer, link)
@@ -371,6 +391,8 @@ class Node(context: Context) {
             // With the screen off our heartbeat stalls (the CPU sleeps) but the Mac's pings still wake us: answer so it keeps the link.
             is Frame.Ping -> SystemClock.elapsedRealtime().let { now -> if (now - link.pinged > 4000) { link.pinged = now; link.send(Frame.Ping) } }
             is Frame.Avatar -> frame.jpeg?.let(Photo::checked)?.let { avatars[peer.id] = it } ?: avatars.remove(peer.id)
+            is Frame.Typing -> typed(frame.dest, peer)
+            is Frame.Read -> readBy(peer.id, frame.ids)
             else -> {} // speed test frames: the phone doesn't offer it
         }
     }
@@ -392,7 +414,7 @@ class Node(context: Context) {
             return link.close()
         }
         if (pinned == null) pins.edit().putString(f.id, key).apply()
-        val peer = Peer(f.id, f.name.trim(), f.color, f.session, f.version)
+        val peer = Peer(f.id, f.name.trim(), f.color, f.session, f.version, f.platform?.take(16))
         link.peer = peer
         pending -= link
         links[f.id] = link
@@ -425,11 +447,69 @@ class Node(context: Context) {
         val targets = if (conv == "flat") links.values.toList() else listOfNotNull(links[conv])
         if (targets.isEmpty()) return
         val message = ChatMessage(UUID.randomUUID(), conv, name, color, body, true,
-            targets.mapNotNull { it.peer }.associate { it.id to it.session })
+            targets.mapNotNull { it.peer }.associate { it.id to it.session }, sender = installId)
         messages += message
         seen += message.id
         transmit(message, targets)
+        lastTypingSent.remove(conv)
+        markRead(conv) // replying reads the conversation
         Sounds.play(app, R.raw.message_sent)
+    }
+
+    /** The conversation was opened: unread count, notice and read receipts. */
+    fun markRead(conv: String) {
+        unread.remove(conv)
+        clearNotice(conv)
+        val pending = unreadIds.remove(conv) ?: return
+        sendRead(pending.groupBy({ it.first }, { it.second }))
+    }
+
+    /** Only to peers that understand it: Mac 1.0–1.4.3 close the link on a frame they don't know. */
+    private fun sendRead(byPeer: Map<String, List<UUID>>) {
+        for ((id, ids) in byPeer) {
+            val link = links[id]?.takeIf { (it.peer?.version ?: 0) >= 4 } ?: continue
+            ids.chunked(Wire.MAX_READ_IDS).forEach { link.send(Frame.Read(it)) }
+        }
+    }
+
+    private fun readBy(peerId: String, ids: List<UUID>) {
+        val wanted = ids.toHashSet()
+        for (m in messages) if (m.outgoing && m.id in wanted && peerId in m.recipients) {
+            if (peerId !in m.read) m.read += peerId
+            if (peerId !in m.acked) m.acked += peerId // read implies delivered, even if the ACK was lost
+        }
+    }
+
+    /** The draft changed: tell the others at most every 3 s while it has text. */
+    fun userTyped(conv: String, draft: String) {
+        val now = SystemClock.elapsedRealtime()
+        if (!online || draft.isBlank() || now - (lastTypingSent[conv] ?: 0) < 3000) return
+        lastTypingSent[conv] = now
+        val targets = if (conv == "flat") links.values.toList() else listOfNotNull(links[conv])
+        for (link in targets) {
+            val p = link.peer?.takeIf { it.version >= 4 } ?: continue
+            link.send(Frame.Typing(if (conv == "flat") "flat" else p.id))
+        }
+    }
+
+    private fun typed(dest: String, peer: Peer) {
+        val conv = when (dest) { "flat" -> "flat"; installId -> peer.id; else -> return }
+        val key = conv to peer.id
+        val now = SystemClock.elapsedRealtime()
+        if (key !in typing && onScreen(conv)) Sounds.play(app, R.raw.typing)
+        typing[key] = now
+        main.postDelayed({ if (typing[key] == now) typing.remove(key) }, 5000)
+    }
+
+    /** "Mira is typing…" for a chat, or null. Reads Compose state. */
+    fun typingText(conv: String): String? {
+        val names = typing.keys.filter { it.first == conv }.mapNotNull { known[it.second]?.name }.sorted()
+        return when (names.size) {
+            0 -> null
+            1 -> "${names[0]} is typing…"
+            2 -> "${names[0]} and ${names[1]} are typing…"
+            else -> "${names.size} people are typing…"
+        }
     }
 
     /** Unconfirmed recipients still on the session the message was sent to (Mac: retryTargets). Reads Compose state. */
@@ -459,9 +539,13 @@ class Node(context: Context) {
         val conv = when (f.dest) { "flat" -> "flat"; installId -> peer.id; else -> return run { Log.i(TAG, "msg dropped: not for us") } }
         link.send(Frame.Ack(f.id))
         if (!seen.add(f.id)) return // duplicate: ACK again, show once
-        messages += ChatMessage(f.id, conv, peer.name, peer.color, f.body, false)
-        if (onScreen(conv)) Sounds.play(app, R.raw.chat_received)
-        else { unread[conv] = (unread[conv] ?: 0) + 1; notifyMessage(conv, peer.name, f.body) }
+        messages += ChatMessage(f.id, conv, peer.name, peer.color, f.body, false, sender = peer.id)
+        typing.remove(conv to peer.id)
+        if (onScreen(conv)) { Sounds.play(app, R.raw.chat_received); sendRead(mapOf(peer.id to listOf(f.id))) }
+        else {
+            unreadIds.getOrPut(conv) { mutableListOf() } += peer.id to f.id
+            unread[conv] = (unread[conv] ?: 0) + 1; notifyMessage(conv, peer.name, f.body, senderId = peer.id)
+        }
     }
 
     // MARK: Files
@@ -470,13 +554,13 @@ class Node(context: Context) {
         // The Mac's receivedOffer checks.
         if (f.names.isEmpty() || f.itemCount < f.names.size || f.totalBytes < 0 || messages.any { it.id == f.id }) return
         val t = FileTransfer(f.copy(names = f.names.map { it.replace('/', ':') }), peer.id, peer.name)
-        messages += ChatMessage(f.id, peer.id, peer.name, peer.color, "", false, transfer = t)
+        messages += ChatMessage(f.id, peer.id, peer.name, peer.color, "", false, transfer = t, sender = peer.id)
         if (onScreen(peer.id)) Sounds.play(app, R.raw.chat_received)
         else {
             unread[peer.id] = (unread[peer.id] ?: 0) + 1
             val names = t.offer.names
             notifyMessage(peer.id, peer.name, "Sent " + names.take(2).joinToString(", ") + if (names.size > 2) " and ${names.size - 2} more" else "",
-                "Incoming files in Nextroom")
+                "Incoming files in Nextroom", senderId = peer.id)
         }
     }
 
@@ -575,7 +659,7 @@ class Node(context: Context) {
         val f = Frame.Offer(UUID.randomUUID(), tops.take(Wire.MAX_OFFER_NAMES).map { it.take(255) }, tops.size, entries.sumOf { it.s })
         val t = FileTransfer(f, peerId, peer.name, outgoing = true, entries = entries, tree = tree, shared = shared)
             .apply { status = FileTransfer.WAITING; active = true }
-        messages += ChatMessage(f.id, peerId, name, color, "", true, transfer = t)
+        messages += ChatMessage(f.id, peerId, name, color, "", true, transfer = t, sender = installId)
         links[peerId]?.send(f) ?: unsent.add(f.id)
         return true
     }

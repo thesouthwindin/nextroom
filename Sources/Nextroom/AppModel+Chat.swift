@@ -3,7 +3,7 @@ import UserNotifications
 
 enum Sounds {
     private static let players: [String: NSSound] = Dictionary(uniqueKeysWithValues:
-        ["chat-received", "message-sent", "notification"].compactMap { name in
+        ["chat-received", "message-sent", "notification", "typing"].compactMap { name in
             Bundle.main.url(forResource: name, withExtension: "wav")
                 .flatMap { NSSound(contentsOf: $0, byReference: true) }
                 .map { (name, $0) }
@@ -41,7 +41,8 @@ extension AppModel {
         seen.insert(message.id)
         transmit(message, to: targets)
         drafts[conv] = nil
-        unread[conv] = nil
+        lastTypingSent[conv] = nil
+        markRead(conv) // replying reads the conversation
         if soundsOn { Sounds.play("message-sent") }
     }
 
@@ -104,13 +105,79 @@ extension AppModel {
 
         messages[conv, default: []].append(ChatMessage(id: id, conv: conv, senderID: peer.id, senderName: peer.name,
                                                        senderColor: peer.color, body: body, outgoing: false))
+        typingNow[conv]?[peer.id] = nil
+        if onScreen(conv) { sendRead([peer.id: [id]]) } else { unreadIDs[conv, default: []].append((peer.id, id)) }
         arrived(in: conv, title: "New message in Nextroom", id: id)
+    }
+
+    /// The conversation is in front of the user: the main window's chat, or the mini chat they clicked into.
+    func onScreen(_ conv: Conv) -> Bool { (selection == conv && mainWindowShowingChat) || MiniChat.isKey(showing: conv) }
+
+    /// Read receipts, only to peers that understand them (older builds close the link on unknown frames).
+    func sendRead(_ byPeer: [String: [UUID]]) {
+        for (peerID, ids) in byPeer {
+            guard let link = links[peerID], (link.peer?.version ?? 0) >= 4 else { continue }
+            for start in stride(from: 0, to: ids.count, by: Wire.maxReadIDs) {
+                link.send(.read(ids: Array(ids[start..<min(start + Wire.maxReadIDs, ids.count)])))
+            }
+        }
+    }
+
+    func readBy(_ peerID: String, ids: [UUID]) {
+        let wanted = Set(ids)
+        for conv in messages.keys {
+            for i in messages[conv]!.indices where messages[conv]![i].outgoing && wanted.contains(messages[conv]![i].id)
+                && messages[conv]![i].recipients[peerID] != nil {
+                messages[conv]![i].read.insert(peerID)
+                messages[conv]![i].acked.insert(peerID) // a read implies delivered, even if the ACK was lost
+            }
+        }
+    }
+
+    /// The draft changed: tell the others, at most every 3 seconds.
+    func userTyped(in conv: Conv) {
+        let now = Date()
+        guard online, (drafts[conv] ?? "").contains(where: { !$0.isWhitespace }),
+              now.timeIntervalSince(lastTypingSent[conv] ?? .distantPast) > 3 else { return }
+        lastTypingSent[conv] = now
+        let targets: [Link] = switch conv {
+        case .flat: Array(links.values)
+        case .direct(let id): links[id].map { [$0] } ?? []
+        }
+        for link in targets where (link.peer?.version ?? 0) >= 4 {
+            guard let peer = link.peer else { continue }
+            link.send(.typing(dest: conv == .flat ? "flat" : peer.id))
+        }
+    }
+
+    func typing(dest: String, from peer: Peer) {
+        let conv: Conv
+        if dest == "flat" { conv = .flat } else if dest == installID { conv = .direct(peer.id) } else { return }
+        let now = Date()
+        let started = typingNow[conv]?[peer.id] == nil
+        typingNow[conv, default: [:]][peer.id] = now
+        if started && soundsOn && onScreen(conv) { Sounds.play("typing") }
+        // Lapses 5 s after the last frame (the sender repeats every 3 s while typing).
+        DispatchQueue.main.asyncAfter(deadline: .now() + 5) { [weak self] in
+            if self?.typingNow[conv]?[peer.id] == now { self?.typingNow[conv]?[peer.id] = nil }
+        }
+    }
+
+    /// "Mira is typing…", "Mira and Theo are typing…", or nil.
+    func typingText(_ conv: Conv) -> String? {
+        let names = (typingNow[conv] ?? [:]).keys.compactMap { known[$0]?.name }.sorted()
+        switch names.count {
+        case 0: return nil
+        case 1: return "\(names[0]) is typing…"
+        case 2: return "\(names[0]) and \(names[1]) are typing…"
+        default: return "\(names.count) people are typing…"
+        }
     }
 
     /// One event, one cue: a message or file offer in `conv`. Pops the mini chat when the
     /// conversation isn't on screen; the system notice is the fallback when that's off.
     func arrived(in conv: Conv, title: String, id: UUID) {
-        if (selection == conv && mainWindowShowingChat) || MiniChat.isKey(showing: conv) {
+        if onScreen(conv) {
             if soundsOn { Sounds.play("chat-received") }
             return
         }
