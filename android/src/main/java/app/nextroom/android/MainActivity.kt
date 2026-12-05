@@ -7,6 +7,14 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.provider.Settings
+import android.graphics.BitmapFactory
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.compose.foundation.Image
+import androidx.compose.runtime.remember
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.unit.Dp
 import android.text.format.Formatter
 import android.util.Log
 import android.widget.Toast
@@ -116,7 +124,8 @@ class MainActivity : ComponentActivity() {
     override fun onStop() {
         super.onStop()
         val app = application as NextroomApp
-        if (--app.visible == 0 && !isChangingConfigurations && !app.picking) node.stop()
+        // A call keeps the node online (CallService); leaving the call then stops it.
+        if (--app.visible == 0 && !isChangingConfigurations && !app.picking && node.voice == null) node.stop()
     }
 }
 
@@ -140,7 +149,8 @@ private fun Screen(node: Node, openRequest: MutableState<String?>, shared: Mutab
         openRequest.value?.let { open = it; editing = false; openRequest.value = null }
     }
     LaunchedEffect(shared.value) { if (shared.value != null) { open = null; editing = false } } // a share always asks who first
-    Box(Modifier.safeDrawingPadding()) {
+    Column(Modifier.safeDrawingPadding()) {
+        CallBars(node) { open = it; editing = false }
         val conv = open
         when {
             !Node.validName(node.name) -> Profile(node, "Go online") { node.start() }
@@ -180,10 +190,26 @@ private fun Screen(node: Node, openRequest: MutableState<String?>, shared: Mutab
 private fun Profile(node: Node, action: String, done: () -> Unit) {
     var name by rememberSaveable { mutableStateOf(node.name) }
     var color by rememberSaveable { mutableStateOf(node.color) }
+    var photo by rememberSaveable { mutableStateOf(node.photo) }
+    val context = LocalContext.current
+    val pick = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
+        if (uri != null) thread(name = "nextroom-photo") {
+            val made = Photo.make(context.contentResolver, uri)
+            node.post { if (made != null) photo = made else Toast.makeText(context, "Couldn’t use that photo", Toast.LENGTH_SHORT).show() }
+        }
+    }
     Column(Modifier.fillMaxSize().padding(24.dp), verticalArrangement = Arrangement.Center) {
         Text("Nextroom", fontSize = 28.sp, fontWeight = FontWeight.SemiBold)
         Text("Chat with the Macs on this Wi-Fi.", color = Color.Gray)
         Spacer(Modifier.size(24.dp))
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Avatar(name.ifBlank { "?" }, color, false, photo, 56.dp)
+            TextButton({ pick.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) }) {
+                Text(if (photo == null) "Add photo" else "Change photo")
+            }
+            if (photo != null) TextButton({ photo = null }) { Text("Remove") }
+        }
+        Spacer(Modifier.size(16.dp))
         OutlinedTextField(name, { name = it.take(32) }, label = { Text("Your name") }, singleLine = true, modifier = Modifier.fillMaxWidth())
         Spacer(Modifier.size(16.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -192,7 +218,7 @@ private fun Profile(node: Node, action: String, done: () -> Unit) {
             }
         }
         Spacer(Modifier.size(24.dp))
-        Button({ node.setProfile(name, color); done() }, enabled = Node.validName(name)) { Text(action) }
+        Button({ node.setProfile(name, color); node.changePhoto(photo); done() }, enabled = Node.validName(name)) { Text(action) }
     }
 }
 
@@ -221,7 +247,7 @@ private fun Roster(node: Node, edit: () -> Unit, sharing: Int = 0, stopSharing: 
         Column(Modifier.padding(20.dp, 16.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text("Nextroom", Modifier.weight(1f), fontSize = 24.sp, fontWeight = FontWeight.SemiBold)
-                Box(Modifier.clip(CircleShape).clickable(onClickLabel = "Edit profile", onClick = edit)) { Avatar(node.name, node.color, false) }
+                Box(Modifier.clip(CircleShape).clickable(onClickLabel = "Edit profile", onClick = edit)) { Avatar(node.name, node.color, false, node.photo) }
             }
             val count = node.peers.size
             if (sharing > 0) Row(verticalAlignment = Alignment.CenterVertically) {
@@ -250,7 +276,7 @@ private fun Roster(node: Node, edit: () -> Unit, sharing: Int = 0, stopSharing: 
 @Composable
 private fun PersonRow(node: Node, title: String, color: Int, conv: String, online: Boolean, open: (String) -> Unit) {
     Row(Modifier.fillMaxWidth().clickable { open(conv) }.padding(20.dp, 10.dp), verticalAlignment = Alignment.CenterVertically) {
-        Avatar(title, color, online)
+        Avatar(title, color, online, node.avatars[conv])
         Text(title, Modifier.weight(1f).padding(start = 14.dp), fontSize = 17.sp)
         val unread = node.unread[conv] ?: 0
         if (unread > 0) {
@@ -260,9 +286,11 @@ private fun PersonRow(node: Node, title: String, color: Int, conv: String, onlin
 }
 
 @Composable
-private fun Avatar(name: String, color: Int, online: Boolean) {
+private fun Avatar(name: String, color: Int, online: Boolean, photo: ByteArray? = null, size: Dp = 40.dp) {
+    val image = remember(photo) { photo?.let { BitmapFactory.decodeByteArray(it, 0, it.size)?.asImageBitmap() } }
     Box {
-        Box(Modifier.size(40.dp).clip(CircleShape).background(Palette.color(color)), contentAlignment = Alignment.Center) {
+        if (image != null) Image(image, null, Modifier.size(size).clip(CircleShape), contentScale = ContentScale.Crop)
+        else Box(Modifier.size(size).clip(CircleShape).background(Palette.color(color)), contentAlignment = Alignment.Center) {
             Text(initials(name), color = Color.Black, fontWeight = FontWeight.SemiBold)
         }
         if (online) Box(Modifier.size(12.dp).align(Alignment.BottomEnd).clip(CircleShape).background(Palette.online))
@@ -271,6 +299,46 @@ private fun Avatar(name: String, color: Int, online: Boolean) {
 
 private fun initials(name: String): String =
     name.trim().split(" ").filter { it.isNotEmpty() }.take(2).mapNotNull { it.firstOrNull() }.joinToString("").uppercase().ifEmpty { "?" }
+
+/** Incoming calls and the call this phone is in, above every screen (Mac: CallBars). */
+@Composable
+private fun CallBars(node: Node, open: (String) -> Unit) {
+    val context = LocalContext.current
+    val askMic = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (granted) CallService.start(context) // adds the microphone type while we're on screen
+        node.setMuted(false) // refused: the bar says so
+    }
+    for (p in node.ringing) Row(Modifier.fillMaxWidth().background(Palette.incoming).padding(16.dp, 4.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text("${p.name} is calling", Modifier.weight(1f))
+        TextButton({ node.joinVoice(p.id); open(p.id) }) { Text("Answer") }
+        TextButton({ node.declineCall(p.id) }) { Text("Decline") }
+    }
+    val v = node.voice ?: return
+    val members = node.voiceMembers(v.conv)
+    val title = when {
+        v.conv == "flat" -> if (members.isEmpty()) "Voice · nobody else yet" else "Voice · " + members.joinToString(", ") { it.name }
+        members.isEmpty() -> "Calling ${node.known[v.conv]?.name ?: "…"}…"
+        else -> "In a call with ${members[0].name}"
+    }
+    Column(Modifier.fillMaxWidth().background(Palette.outgoing).padding(16.dp, 4.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(title, Modifier.weight(1f).clickable { open(v.conv) }, maxLines = 1)
+            TextButton({
+                if (!v.muted) node.setMuted(true)
+                else if (context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) node.setMuted(false)
+                else askMic.launch(Manifest.permission.RECORD_AUDIO)
+            }) { Text(if (v.muted) "Unmute" else "Mute") }
+            TextButton({ node.setSpeaker(!v.speaker) }) { Text(if (v.speaker) "Earpiece" else "Speaker") }
+            TextButton({ node.leaveVoice() }) { Text("Leave") }
+        }
+        if (v.micBlocked) Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("Microphone access is off.", Modifier.weight(1f), color = Color.Gray, fontSize = 13.sp)
+            TextButton({
+                context.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", context.packageName, null)))
+            }) { Text("Open Settings") }
+        }
+    }
+}
 
 @Composable
 private fun Chat(node: Node, conv: String, back: () -> Unit) {
@@ -297,7 +365,13 @@ private fun Chat(node: Node, conv: String, back: () -> Unit) {
     Column(Modifier.fillMaxSize().imePadding()) {
         Row(Modifier.fillMaxWidth().padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
             TextButton(back) { Text("‹ Back") }
-            Text(if (conv == "flat") "Everyone" else node.known[conv]?.name ?: "Chat", fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
+            Text(if (conv == "flat") "Everyone" else node.known[conv]?.name ?: "Chat", Modifier.weight(1f), fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
+            if (node.voice?.conv != conv && node.canVoice(conv)) {
+                val inRoom = node.voiceMembers(conv).size
+                TextButton({ node.joinVoice(conv) }) {
+                    Text(if (conv != "flat") "Call" else if (inRoom > 0) "Join voice ($inRoom)" else "Join voice")
+                }
+            }
         }
         LazyColumn(Modifier.weight(1f).padding(horizontal = 12.dp), state = list, verticalArrangement = Arrangement.spacedBy(6.dp)) {
             items(messages, key = { it.id }) { m -> Bubble(node, m, showSender = conv == "flat") }

@@ -26,6 +26,7 @@ import java.net.Inet4Address
 import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.Socket
+import java.util.Base64
 import java.util.UUID
 import java.util.concurrent.Executors
 import javax.net.ssl.SSLServerSocket
@@ -70,7 +71,7 @@ class PinConflict(val id: String, val name: String, val keyHash: String)
  * All state lives on the main thread; each link reads on its own thread and writes on its own executor.
  */
 class Node(context: Context) {
-    private val app = context.applicationContext
+    internal val app = context.applicationContext
     private val main = Handler(Looper.getMainLooper())
     private val prefs = app.getSharedPreferences("nextroom", Context.MODE_PRIVATE)
     private val pins = app.getSharedPreferences("pins", Context.MODE_PRIVATE) // install ID -> key hash
@@ -87,11 +88,18 @@ class Node(context: Context) {
     val messages = mutableStateListOf<ChatMessage>()
     val unread = mutableStateMapOf<String, Int>()
     var pinConflict by mutableStateOf<PinConflict?>(null)
+    /** Our profile photo (Photo.make) and peers' photos, RAM only like the Mac. */
+    var photo by mutableStateOf(prefs.getString("photo", null)?.let { Photo.checked(Base64.getDecoder().decode(it)) }); private set
+    val avatars = mutableStateMapOf<String, ByteArray>()
+    /** The call this phone is in, who is in which room (install ID -> conv), and its WebRTC side (Voice.kt). */
+    var voice by mutableStateOf<VoiceState?>(null)
+    val voiceIn = mutableStateMapOf<String, String>()
+    internal var voiceEngine: VoiceEngine? = null
     /** The conversation on screen; it gets no unread count. */
     var showing: String? = null
 
     private var session = ""
-    private val links = HashMap<String, Link>()
+    internal val links = HashMap<String, Link>()
     private val pending = HashSet<Link>()
     /** NSD service name -> (install ID, address). */
     private val listed = HashMap<String, Pair<String, InetSocketAddress>>()
@@ -131,6 +139,13 @@ class Node(context: Context) {
         for (link in links.values) link.send(Frame.Profile(name, color))
     }
 
+    fun changePhoto(jpeg: ByteArray?) {
+        if (jpeg.contentEquals(photo)) return
+        photo = jpeg
+        prefs.edit().putString("photo", jpeg?.let { Base64.getEncoder().encodeToString(it) }).apply()
+        for (link in links.values) if ((link.peer?.version ?: 1) >= 3) link.send(Frame.Avatar(jpeg))
+    }
+
     // MARK: Session
 
     fun start() {
@@ -160,6 +175,7 @@ class Node(context: Context) {
 
     fun stop() {
         if (!online) return
+        leaveVoice(stopNode = false)
         // Chat links close below, so the Mac could never answer: withdraw offers it hasn't accepted.
         messages.mapNotNull { it.transfer }.filter { it.outgoing && it.status == FileTransfer.WAITING }.forEach(::cancel)
         online = false
@@ -282,7 +298,7 @@ class Node(context: Context) {
     fun closed(link: Link) {
         pending -= link
         val id = link.peer?.id ?: link.expectedId ?: return
-        if (links[id] === link) { links.remove(id); peers.remove(id) }
+        if (links[id] === link) { links.remove(id); peers.remove(id); voicePeerGone(id) }
         if (installId < id && online) {
             val attempts = (backoff[id]?.first ?: 0) + 1
             backoff[id] = attempts to SystemClock.elapsedRealtime() + (min(30.0, 2.0.pow(attempts - 1)) * 1000).toLong()
@@ -321,7 +337,11 @@ class Node(context: Context) {
             is Frame.OfferCancel -> offerCancelled(frame.id, peer.id)
             is Frame.ResumeAsk -> resumeAsked(frame.id, peer, link)
             is Frame.ResumeRequest -> resumeRequested(frame, peer, link)
-            else -> {} // transfer, speed and voice frames: this build announces protocol 1 and ignores them
+            is Frame.VoiceJoin -> voiceJoined(frame.room, peer)
+            is Frame.VoiceLeave -> voiceLeft(frame.room, peer)
+            is Frame.VoiceSignal -> voiceSignal(frame, peer)
+            is Frame.Avatar -> frame.jpeg?.let(Photo::checked)?.let { avatars[peer.id] = it } ?: avatars.remove(peer.id)
+            else -> {} // speed test frames: the phone doesn't offer it
         }
     }
 
@@ -353,6 +373,8 @@ class Node(context: Context) {
         for (m in messages) if (m.conv == f.id && unsent.remove(m.id)) m.transfer?.let { link.send(it.offer) }
         // Mac: resumePaused. The receiver reopens; the Mac does the same for what it receives from us.
         for (m in messages) m.transfer?.takeIf { it.peerId == f.id && !it.outgoing && it.paused }?.let(::resume)
+        voiceLinkUp(link)
+        if (f.version >= 3) photo?.let { link.send(Frame.Avatar(it)) }
     }
 
     /** The user confirmed the replacement key; the next hello from that install is accepted. */
@@ -571,13 +593,13 @@ class Node(context: Context) {
     }
 
     /** Generic notice like the Mac: no names or bodies. One per conversation; tapping opens it. */
-    private fun notify(conv: String, text: String = "New message in Nextroom") {
+    internal fun notify(conv: String, text: String = "New message in Nextroom", channel: String = "messages") {
         val manager = app.getSystemService(NotificationManager::class.java)
-        manager.createNotificationChannel(NotificationChannel("messages", "Messages", NotificationManager.IMPORTANCE_HIGH))
-        val open = Intent(app, MainActivity::class.java).putExtra("conv", conv)
+        manager.createNotificationChannel(NotificationChannel(channel, channel.replaceFirstChar { it.uppercase() }, NotificationManager.IMPORTANCE_HIGH))
+        val open = Intent(app, MainActivity::class.java).putExtra("conv", conv.removePrefix("call:"))
             .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
         val tap = PendingIntent.getActivity(app, conv.hashCode(), open, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
-        val notice = Notification.Builder(app, "messages")
+        val notice = Notification.Builder(app, channel)
             .setSmallIcon(android.R.drawable.stat_notify_chat)
             .setContentTitle("Nextroom")
             .setContentText(text)

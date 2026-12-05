@@ -36,8 +36,8 @@ sealed interface Frame {
 /** Versioned, length-prefixed frames: [version:1][length:4 big-endian][JSON]. */
 object Wire {
     const val VERSION = 1
-    /** Hello version. 1 = chat and files only, so Macs send no voice or photo frames (3 once calls work). */
-    const val PROTOCOL = 1
+    /** Hello version. 3 = voice (WebRTC over voiceSignal) and photos, like Mac 1.3+; 1 was chat and files only. */
+    const val PROTOCOL = 3
     const val MAX_FRAME = 16 * 1024
     const val MAX_TEXT = 8 * 1024
     const val MAX_OFFER_NAMES = 10 // the Mac's Wire.maxOfferNames

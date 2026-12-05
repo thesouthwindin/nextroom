@@ -9,6 +9,7 @@ import Foundation
 ///   --test-voice-unmute      and unmute straight away
 ///   --test-voice-cast        broadcast to the space when the first peer comes online
 ///   --test-voice-call        call the first peer that comes online, 1:1
+///   --test-voice-call-to NAME  call only the peer with this display name when it comes online, 1:1
 ///   --test-update-feed URL   check this appcast instead of the published one, and check at launch
 enum TestSeams {
     static let args = CommandLine.arguments
@@ -25,6 +26,9 @@ enum TestSeams {
     static var voiceUnmute: Bool { args.contains("--test-voice-unmute") }
     static var voiceCast: Bool { args.contains("--test-voice-cast") }
     static var voiceCall: Bool { args.contains("--test-voice-call") }
+    static var voiceCallTo: String? {
+        args.firstIndex(of: "--test-voice-call-to").flatMap { $0 + 1 < args.count ? args[$0 + 1] : nil }
+    }
     static var updateFeed: String? {
         args.firstIndex(of: "--test-update-feed").flatMap { $0 + 1 < args.count ? args[$0 + 1] : nil }
     }
@@ -32,7 +36,7 @@ enum TestSeams {
 
 extension AppModel {
     func testSeamPeerOnline(_ peerID: String) {
-        if TestSeams.voiceCall, voice == nil { DispatchQueue.main.asyncAfter(deadline: .now() + 1) { self.joinVoice(.direct(peerID)) } }
+        if TestSeams.voiceCall || (TestSeams.voiceCallTo != nil && TestSeams.voiceCallTo == known[peerID]?.name), voice == nil { DispatchQueue.main.asyncAfter(deadline: .now() + 1) { self.joinVoice(.direct(peerID)) } }
         if TestSeams.voiceCast, voice == nil { DispatchQueue.main.asyncAfter(deadline: .now() + 1) { self.broadcast(.flat) } }
         if TestSeams.voice, voice == nil { DispatchQueue.main.asyncAfter(deadline: .now() + 1) { self.joinVoice(.flat) } }
         guard let path = TestSeams.autoSendPath, !TestSeams.autoSent,
