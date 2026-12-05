@@ -91,6 +91,15 @@ class Node(context: Context) {
     /** Our profile photo (Photo.make) and peers' photos, RAM only like the Mac. */
     var photo by mutableStateOf(prefs.getString("photo", null)?.let { Photo.checked(Base64.getDecoder().decode(it)) }); private set
     val avatars = mutableStateMapOf<String, ByteArray>()
+    /** Names and text in notices (Settings); the lines each conversation's notice shows (Notices.kt). */
+    private var previewsOn by mutableStateOf(prefs.getBoolean("previews", true))
+    var previews: Boolean
+        get() = previewsOn
+        set(on) { previewsOn = on; prefs.edit().putBoolean("previews", on).apply() }
+    internal val noticeLines = HashMap<String, MutableList<NoticeLine>>()
+    /** Where received files go: a SAF folder the user picked (TreeSaver), or null for Downloads/Nextroom (MediaSaver). */
+    var saveTree by mutableStateOf(prefs.getString("saveTree", null)?.let(android.net.Uri::parse)); private set
+    var saveName by mutableStateOf(prefs.getString("saveName", null) ?: "Downloads/Nextroom"); private set
     /** The call this phone is in, who is in which room (install ID -> conv), and its WebRTC side (Voice.kt). */
     var voice by mutableStateOf<VoiceState?>(null)
     val voiceIn = mutableStateMapOf<String, String>()
@@ -145,6 +154,19 @@ class Node(context: Context) {
         prefs.edit().putString("photo", jpeg?.let { Base64.getEncoder().encodeToString(it) }).apply()
         for (link in links.values) if ((link.peer?.version ?: 1) >= 3) link.send(Frame.Avatar(jpeg))
     }
+
+    /** `tree` already holds a persistable read/write grant; the old folder's grant is let go. */
+    fun setSaveFolder(tree: android.net.Uri?, label: String?) {
+        saveTree?.takeIf { it != tree }?.let { old ->
+            runCatching { app.contentResolver.releasePersistableUriPermission(old, Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION) }
+        }
+        saveTree = tree
+        saveName = if (tree == null) "Downloads/Nextroom" else label ?: "the chosen folder"
+        prefs.edit().putString("saveTree", tree?.toString()).putString("saveName", saveName.takeIf { tree != null }).apply()
+    }
+
+    /** The conversation is open and the app is in front (a call keeps the node up in the background). */
+    private fun onScreen(conv: String) = showing == conv && (app as NextroomApp).visible > 0
 
     // MARK: Session
 
@@ -400,6 +422,7 @@ class Node(context: Context) {
         messages += message
         seen += message.id
         transmit(message, targets)
+        Sounds.play(app, R.raw.message_sent)
     }
 
     /** Unconfirmed recipients still on the session the message was sent to (Mac: retryTargets). Reads Compose state. */
@@ -430,7 +453,8 @@ class Node(context: Context) {
         link.send(Frame.Ack(f.id))
         if (!seen.add(f.id)) return // duplicate: ACK again, show once
         messages += ChatMessage(f.id, conv, peer.name, peer.color, f.body, false)
-        if (showing != conv) { unread[conv] = (unread[conv] ?: 0) + 1; notify(conv) }
+        if (onScreen(conv)) Sounds.play(app, R.raw.chat_received)
+        else { unread[conv] = (unread[conv] ?: 0) + 1; notifyMessage(conv, peer.name, f.body) }
     }
 
     // MARK: Files
@@ -440,7 +464,13 @@ class Node(context: Context) {
         if (f.names.isEmpty() || f.itemCount < f.names.size || f.totalBytes < 0 || messages.any { it.id == f.id }) return
         val t = FileTransfer(f.copy(names = f.names.map { it.replace('/', ':') }), peer.id, peer.name)
         messages += ChatMessage(f.id, peer.id, peer.name, peer.color, "", false, transfer = t)
-        if (showing != peer.id) { unread[peer.id] = (unread[peer.id] ?: 0) + 1; notify(peer.id, "Incoming files in Nextroom") }
+        if (onScreen(peer.id)) Sounds.play(app, R.raw.chat_received)
+        else {
+            unread[peer.id] = (unread[peer.id] ?: 0) + 1
+            val names = t.offer.names
+            notifyMessage(peer.id, peer.name, "Sent " + names.take(2).joinToString(", ") + if (names.size > 2) " and ${names.size - 2} more" else "",
+                "Incoming files in Nextroom")
+        }
     }
 
     fun accept(t: FileTransfer) {
@@ -592,24 +622,10 @@ class Node(context: Context) {
         t.watcher?.invoke(t.done, true)
     }
 
-    /** Generic notice like the Mac: no names or bodies. One per conversation; tapping opens it. */
-    internal fun notify(conv: String, text: String = "New message in Nextroom", channel: String = "messages") {
-        val manager = app.getSystemService(NotificationManager::class.java)
-        manager.createNotificationChannel(NotificationChannel(channel, channel.replaceFirstChar { it.uppercase() }, NotificationManager.IMPORTANCE_HIGH))
-        val open = Intent(app, MainActivity::class.java).putExtra("conv", conv.removePrefix("call:"))
-            .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
-        val tap = PendingIntent.getActivity(app, conv.hashCode(), open, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
-        val notice = Notification.Builder(app, channel)
-            .setSmallIcon(android.R.drawable.stat_notify_chat)
-            .setContentTitle("Nextroom")
-            .setContentText(text)
-            .setContentIntent(tap)
-            .setAutoCancel(true)
-            .build()
-        runCatching { manager.notify(conv.hashCode(), notice) } // no POST_NOTIFICATIONS grant: unread badge only
+    fun clearNotice(conv: String) {
+        noticeLines.remove(conv)
+        app.getSystemService(NotificationManager::class.java).cancel(conv.hashCode())
     }
-
-    fun clearNotice(conv: String) { app.getSystemService(NotificationManager::class.java).cancel(conv.hashCode()) }
 
     private fun acked(id: UUID, peerId: String) {
         val m = messages.lastOrNull { it.id == id && it.outgoing && peerId in it.recipients } ?: return

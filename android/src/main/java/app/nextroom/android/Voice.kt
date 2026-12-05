@@ -127,7 +127,7 @@ fun Node.voiceJoined(room: String, peer: Peer) {
     val conv = Rooms.conv(room, peer.id)
     val wasIn = voiceIn[peer.id] == conv
     voiceIn[peer.id] = conv
-    if (!wasIn && conv != "flat" && voice?.conv != conv) notify(callKey(peer.id), "${peer.name} is calling", "calls")
+    if (!wasIn && conv != "flat" && voice?.conv != conv) notifyCall(callKey(peer.id), peer.name)
     reconcileVoice()
 }
 

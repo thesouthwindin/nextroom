@@ -19,6 +19,8 @@ import android.os.Looper
 import android.os.ParcelFileDescriptor
 import android.os.PersistableBundle
 import android.os.SystemClock
+import android.provider.DocumentsContract
+import android.provider.DocumentsContract.Document
 import android.provider.MediaStore
 import android.util.Log
 import android.webkit.MimeTypeMap
@@ -53,7 +55,7 @@ class FileTransfer(val offer: Frame.Offer, val peerId: String, val peerName: Str
     var done by mutableLongStateOf(0L)
     /** Receive: verified work kept between attempts. */
     val journal = ReceiveJournal()
-    var saver: MediaSaver? = null
+    var saver: Saver? = null
     /** Progress and the end (true), for the job's notification. */
     var watcher: ((done: Long, ended: Boolean) -> Unit)? = null
 
@@ -69,7 +71,8 @@ class FileTransfer(val offer: Frame.Offer, val peerId: String, val peerName: Str
 class Receiver(private val node: Node, private val t: FileTransfer, private val expectedKey: String, context: Context) : Running {
     val token = UUID.randomUUID().toString().uppercase() + UUID.randomUUID().toString().uppercase()
     private val lock = Any()
-    private val saver = t.saver ?: MediaSaver(context.contentResolver).also { t.saver = it }
+    private val saver = t.saver ?: (node.saveTree?.let { TreeSaver(context.contentResolver, it, node.saveName) }
+        ?: MediaSaver(context.contentResolver)).also { t.saver = it }
     private val stream = ReceiveStream(token, t.offer.itemCount, t.peerName, saver, t.journal, ::reply)
     private val sockets = ArrayList<java.io.Closeable>()
     private var main: SSLSocket? = null
@@ -212,7 +215,7 @@ class Receiver(private val node: Node, private val t: FileTransfer, private val 
         val done = stream.received
         node.post {
             t.done = done
-            node.transferEnded(t, this, reason ?: "Saved to Downloads/Nextroom", paused)
+            node.transferEnded(t, this, reason ?: "Saved to ${(saver as? TreeSaver)?.label ?: "Downloads/Nextroom"}", paused)
         }
     }
 
@@ -235,7 +238,7 @@ class MediaSaver(private val resolver: ContentResolver, state: JSONObject? = nul
         state?.optJSONArray("top")?.let { top = it.getString(0) to it.getString(1) }
     }
 
-    fun state(): JSONObject = JSONObject().put("files", JSONObject(made.mapValues { it.value.toString() }))
+    override fun state(): JSONObject = JSONObject().put("files", JSONObject(made.mapValues { it.value.toString() }))
         .also { o -> top?.let { o.put("top", JSONArray(listOf(it.first, it.second))) } }
 
     // shortcut: an item MediaStore deleted while paused (after a week, or by the user) fails the resume; check at prepare if that shows up.
@@ -283,6 +286,48 @@ class MediaSaver(private val resolver: ContentResolver, state: JSONObject? = nul
         for (uri in made.values) runCatching { resolver.delete(uri, null, null) }
         made.clear()
         top = null
+    }
+}
+
+/**
+ * Files go to a folder picked in Settings, through SAF. SAF has no pending state, so each file is written as ".<name>.part"
+ * and renamed on publish; the provider adds " (1)" on a clash, also to a received folder's top, which is always made fresh.
+ */
+class TreeSaver(private val resolver: ContentResolver, private val tree: Uri, val label: String, state: JSONObject? = null) : Saver {
+    private val made = LinkedHashMap<String, Uri>() // path sent -> part file
+    private val dirs = HashMap<String, Uri>() // folder path sent -> folder made
+
+    init {
+        state?.optJSONObject("files")?.let { f -> f.keys().forEach { made[it] = Uri.parse(f.getString(it)) } }
+        state?.optJSONObject("dirs")?.let { f -> f.keys().forEach { dirs[it] = Uri.parse(f.getString(it)) } }
+    }
+
+    override fun state(): JSONObject = JSONObject().put("tree", tree.toString()).put("label", label)
+        .put("files", JSONObject(made.mapValues { it.value.toString() })).put("dirs", JSONObject(dirs.mapValues { it.value.toString() }))
+
+    private fun create(parent: Uri, mime: String, name: String): Uri =
+        DocumentsContract.createDocument(resolver, parent, mime, name) ?: throw IOException("The save folder refused $name")
+
+    private fun dir(path: String): Uri = if (path.isEmpty()) DocumentsContract.buildDocumentUriUsingTree(tree, DocumentsContract.getTreeDocumentId(tree))
+        else dirs[path] ?: create(dir(path.substringBeforeLast('/', "")), Document.MIME_TYPE_DIR, path.substringAfterLast('/')).also { dirs[path] = it }
+
+    // shortcut: a part file deleted while paused fails the resume, like MediaSaver's.
+    override fun open(path: String, from: Long): OutputStream {
+        val uri = made[path] ?: create(dir(path.substringBeforeLast('/', "")), "application/octet-stream", ".${path.substringAfterLast('/')}.part")
+            .also { made[path] = it }
+        val pfd = resolver.openFileDescriptor(uri, "rw") ?: throw IOException("can't write $path")
+        return ParcelFileDescriptor.AutoCloseOutputStream(pfd).also { it.channel.truncate(from).position(from) }
+    }
+
+    override fun publish() {
+        for ((path, uri) in made) DocumentsContract.renameDocument(resolver, uri, path.substringAfterLast('/'))
+    }
+
+    override fun discard() {
+        for (uri in made.values) runCatching { DocumentsContract.deleteDocument(resolver, uri) }
+        for ((path, uri) in dirs) if ('/' !in path) runCatching { DocumentsContract.deleteDocument(resolver, uri) } // with what's inside
+        made.clear()
+        dirs.clear()
     }
 }
 
@@ -335,7 +380,9 @@ class Jobs(context: Context) {
                     journal.cursor = o.getInt("cursor")
                     journal.offset = o.getLong("offset")
                     File(dir, "${offer.id}.manifest.json").takeIf { it.exists() }?.let { journal.manifest = ManifestEntry.list(JSONArray(it.readText())) }
-                    saver = o.optJSONObject("saver")?.let { MediaSaver(resolver, it) }
+                    saver = o.optJSONObject("saver")?.let {
+                        if (it.has("tree")) TreeSaver(resolver, Uri.parse(it.getString("tree")), it.getString("label"), it) else MediaSaver(resolver, it)
+                    }
                 }
             }.onFailure { Log.i(TAG, "journal ${f.name} unreadable: $it") }.getOrNull()
         }

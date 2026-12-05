@@ -118,6 +118,8 @@ interface Saver {
     fun publish()
     /** Deletes every file made so far; the saver can be used again. */
     fun discard()
+    /** What the job's journal keeps so a resume reopens the same files. */
+    fun state(): JSONObject = JSONObject()
 }
 
 /** One manifest entry as the Mac sends it (TransferWire.swift ManifestEntry); equality spots items that changed while paused. */

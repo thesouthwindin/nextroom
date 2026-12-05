@@ -47,5 +47,8 @@
         <receiver
             android:name=".UpdateReceiver"
             android:exported="false" />
+        <receiver
+            android:name=".ReplyReceiver"
+            android:exported="false" />
     </application>
 </manifest>

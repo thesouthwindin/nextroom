@@ -26,6 +26,20 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.IconButtonDefaults
+import androidx.compose.material3.Switch
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.TextStyle
+import android.provider.DocumentsContract
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -125,6 +139,8 @@ class MainActivity : ComponentActivity() {
         super.onStart()
         (application as NextroomApp).visible++
         node.start()
+        // Back in front with a chat open: it was "off screen" meanwhile (Node.onScreen), so catch up.
+        node.showing?.let { node.unread.remove(it); node.clearNotice(it) }
         val debuggable = applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0
         Updates.check(this, intent.getStringExtra("updateFeed")?.takeIf { debuggable })
     }
@@ -143,6 +159,7 @@ object Palette {
     val incoming = Color(0xFF2B2B33)
     val outgoing = Color(0xFF594A78)
     val online = Color(0xFF6BCC85)
+    val danger = Color(0xFFE5484D)
     val accent = profile[0]
     fun color(i: Int) = profile.getOrElse(i) { profile[0] }
 }
@@ -164,7 +181,7 @@ private fun Screen(node: Node, openRequest: MutableState<String?>, shared: Mutab
             !Node.validName(node.name) -> Profile(node, "Go online") { node.start() }
             editing -> {
                 BackHandler { editing = false }
-                Profile(node, "Save") { editing = false }
+                Profile(node, "Save", settings = true) { editing = false }
             }
             conv == null && shared.value != null -> {
                 val uris = shared.value!!
@@ -195,7 +212,7 @@ private fun Screen(node: Node, openRequest: MutableState<String?>, shared: Mutab
 
 /** First-run setup, and editing the profile later. */
 @Composable
-private fun Profile(node: Node, action: String, done: () -> Unit) {
+private fun Profile(node: Node, action: String, settings: Boolean = false, done: () -> Unit) {
     var name by rememberSaveable { mutableStateOf(node.name) }
     var color by rememberSaveable { mutableStateOf(node.color) }
     var photo by rememberSaveable { mutableStateOf(node.photo) }
@@ -206,7 +223,7 @@ private fun Profile(node: Node, action: String, done: () -> Unit) {
             node.post { if (made != null) photo = made else Toast.makeText(context, "Couldn’t use that photo", Toast.LENGTH_SHORT).show() }
         }
     }
-    Column(Modifier.fillMaxSize().padding(24.dp), verticalArrangement = Arrangement.Center) {
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(24.dp), verticalArrangement = Arrangement.Center) {
         Text("Nextroom", fontSize = 28.sp, fontWeight = FontWeight.SemiBold)
         Text("Chat with the Macs on this Wi-Fi.", color = Color.Gray)
         Spacer(Modifier.size(24.dp))
@@ -227,6 +244,53 @@ private fun Profile(node: Node, action: String, done: () -> Unit) {
         }
         Spacer(Modifier.size(24.dp))
         Button({ node.setProfile(name, color); node.changePhoto(photo); done() }, enabled = Node.validName(name)) { Text(action) }
+        if (settings) Settings(node)
+    }
+}
+
+/** Applied at once, unlike the profile above. */
+@Composable
+private fun Settings(node: Node) {
+    val context = LocalContext.current
+    val app = context.applicationContext as NextroomApp
+    val pickSave = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { tree ->
+        app.picking = false
+        if (tree == null) return@rememberLauncherForActivityResult
+        val ok = runCatching {
+            context.contentResolver.takePersistableUriPermission(tree, Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+        }.isSuccess
+        if (!ok) return@rememberLauncherForActivityResult Toast.makeText(context, "Couldn’t use that folder", Toast.LENGTH_SHORT).show()
+        val doc = DocumentsContract.buildDocumentUriUsingTree(tree, DocumentsContract.getTreeDocumentId(tree))
+        val label = runCatching {
+            context.contentResolver.query(doc, arrayOf(DocumentsContract.Document.COLUMN_DISPLAY_NAME), null, null, null)?.use { if (it.moveToFirst()) it.getString(0) else null }
+        }.getOrNull()
+        node.setSaveFolder(tree, label)
+    }
+    Spacer(Modifier.size(32.dp))
+    Text("Settings", fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
+    Row(Modifier.padding(top = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f)) {
+            Text("Save received files to")
+            Text(node.saveName, color = Color.Gray, fontSize = 13.sp)
+        }
+        TextButton({ app.picking = true; pickSave.launch(null) }) { Text("Change") }
+    }
+    if (node.saveTree != null) TextButton({ node.setSaveFolder(null, null) }) { Text("Use Downloads/Nextroom") }
+    Row(Modifier.padding(top = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f)) {
+            Text("Message previews")
+            Text("Names and text in notifications. Off: “New message in Nextroom”.", color = Color.Gray, fontSize = 13.sp)
+        }
+        Switch(node.previews, { node.previews = it })
+    }
+}
+
+/** An icon in a circle: plain, or filled with `fill` (call controls, send). */
+@Composable
+private fun Round(icon: Int, label: String, fill: Color = Color.Transparent, enabled: Boolean = true, tint: Color = Color.White, onClick: () -> Unit) {
+    IconButton(onClick, enabled = enabled, colors = IconButtonDefaults.iconButtonColors(containerColor = fill, contentColor = tint,
+        disabledContainerColor = Color.Transparent, disabledContentColor = Color.Gray)) {
+        Icon(painterResource(icon), label, Modifier.size(22.dp))
     }
 }
 
@@ -318,8 +382,9 @@ private fun CallBars(node: Node, open: (String) -> Unit) {
     }
     for (p in node.ringing) Row(Modifier.fillMaxWidth().background(Palette.incoming).padding(16.dp, 4.dp), verticalAlignment = Alignment.CenterVertically) {
         Text("${p.name} is calling", Modifier.weight(1f))
-        TextButton({ node.joinVoice(p.id); open(p.id) }) { Text("Answer") }
-        TextButton({ node.declineCall(p.id) }) { Text("Decline") }
+        Round(R.drawable.ic_call_end, "Decline", Palette.danger) { node.declineCall(p.id) }
+        Spacer(Modifier.size(8.dp))
+        Round(R.drawable.ic_call, "Answer", Palette.online, tint = Color.Black) { node.joinVoice(p.id); open(p.id) }
     }
     val v = node.voice ?: return
     val members = node.voiceMembers(v.conv)
@@ -331,13 +396,16 @@ private fun CallBars(node: Node, open: (String) -> Unit) {
     Column(Modifier.fillMaxWidth().background(Palette.outgoing).padding(16.dp, 4.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(title, Modifier.weight(1f).clickable { open(v.conv) }, maxLines = 1)
-            TextButton({
+            // Filled = on, like the Mac's call bar: mic live, speaker on.
+            Round(if (v.muted) R.drawable.ic_mic_off else R.drawable.ic_mic, if (v.muted) "Unmute" else "Mute",
+                if (v.muted) Color.Transparent else Color.White, tint = if (v.muted) Color.White else Color.Black) {
                 if (!v.muted) node.setMuted(true)
                 else if (context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) node.setMuted(false)
                 else askMic.launch(Manifest.permission.RECORD_AUDIO)
-            }) { Text(if (v.muted) "Unmute" else "Mute") }
-            TextButton({ node.setSpeaker(!v.speaker) }) { Text(if (v.speaker) "Earpiece" else "Speaker") }
-            TextButton({ node.leaveVoice() }) { Text("Leave") }
+            }
+            Round(R.drawable.ic_speaker, if (v.speaker) "Use earpiece" else "Use speaker",
+                if (v.speaker) Color.White else Color.Transparent, tint = if (v.speaker) Color.Black else Color.White) { node.setSpeaker(!v.speaker) }
+            Round(R.drawable.ic_call_end, "Leave", Palette.danger) { node.leaveVoice() }
         }
         if (v.micBlocked) Row(verticalAlignment = Alignment.CenterVertically) {
             Text("Microphone access is off.", Modifier.weight(1f), color = Color.Gray, fontSize = 13.sp)
@@ -369,6 +437,10 @@ private fun Chat(node: Node, conv: String, back: () -> Unit) {
     val list = rememberLazyListState()
     val context = LocalContext.current
     val app = context.applicationContext as NextroomApp
+    var attaching by remember { mutableStateOf(false) }
+    val picked = { uris: List<Uri> -> app.picking = false; if (uris.isNotEmpty()) prepare(context, node, conv, shared = uris) }
+    val pickMedia = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(), picked)
+    val pickFiles = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments(), picked)
     val pickFolder = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { tree ->
         app.picking = false
         if (tree != null) {
@@ -385,24 +457,42 @@ private fun Chat(node: Node, conv: String, back: () -> Unit) {
     }
     LaunchedEffect(messages.size) { if (messages.isNotEmpty()) list.animateScrollToItem(messages.size - 1) }
     Column(Modifier.fillMaxSize().imePadding()) {
-        Row(Modifier.fillMaxWidth().padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
-            TextButton(back) { Text("‹ Back") }
-            Text(if (conv == "flat") "Everyone" else node.known[conv]?.name ?: "Chat", Modifier.weight(1f), fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
+        val title = if (conv == "flat") "Everyone" else node.known[conv]?.name ?: "Chat"
+        Row(Modifier.fillMaxWidth().padding(4.dp, 8.dp), verticalAlignment = Alignment.CenterVertically) {
+            Round(R.drawable.ic_back, "Back", onClick = back)
+            Text(title, Modifier.weight(1f).padding(start = 4.dp), fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
             if (node.voice?.conv != conv && node.canVoice(conv)) {
                 val inRoom = node.voiceMembers(conv).size
-                TextButton({ node.joinVoice(conv) }) {
-                    Text(if (conv != "flat") "Call" else if (inRoom > 0) "Join voice ($inRoom)" else "Join voice")
-                }
+                if (inRoom > 0) Text("$inRoom in voice", color = Palette.online, fontSize = 13.sp)
+                Round(R.drawable.ic_call, if (conv == "flat") "Join voice" else "Call $title") { node.joinVoice(conv) }
             }
         }
         LazyColumn(Modifier.weight(1f).padding(horizontal = 12.dp), state = list, verticalArrangement = Arrangement.spacedBy(6.dp)) {
             items(messages, key = { it.id }) { m -> Bubble(node, m, showSender = conv == "flat") }
         }
-        Row(Modifier.fillMaxWidth().padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
-            if (conv != "flat") TextButton({ app.picking = true; pickFolder.launch(null) }, enabled = node.canSend(conv)) { Text("Folder") }
-            OutlinedTextField(draft, { draft = it }, Modifier.weight(1f), placeholder = { Text("Message") }, maxLines = 5)
-            val canSend = node.canSend(conv) && draft.isNotBlank()
-            TextButton({ node.send(draft, conv); draft = "" }, enabled = canSend) { Text("Send") }
+        // The Mac's Composer: one rounded field with attach and send inside.
+        val pill = RoundedCornerShape(26.dp)
+        val online = node.canSend(conv)
+        Row(Modifier.fillMaxWidth().padding(12.dp, 8.dp).clip(pill).background(Palette.incoming)
+            .border(1.dp, Color.White.copy(alpha = 0.08f), pill).padding(2.dp), verticalAlignment = Alignment.Bottom) {
+            if (conv != "flat") Box {
+                Round(R.drawable.ic_attach, "Send files to $title", enabled = online, tint = Color.LightGray) { attaching = true }
+                DropdownMenu(attaching, { attaching = false }) {
+                    fun pick(launch: () -> Unit) { attaching = false; app.picking = true; launch() }
+                    DropdownMenuItem({ Text("Photos & videos") }, { pick { pickMedia.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)) } },
+                        leadingIcon = { Icon(painterResource(R.drawable.ic_photo), null) })
+                    DropdownMenuItem({ Text("Files") }, { pick { pickFiles.launch(arrayOf("*/*")) } }, leadingIcon = { Icon(painterResource(R.drawable.ic_file), null) })
+                    DropdownMenuItem({ Text("Folder") }, { pick { pickFolder.launch(null) } }, leadingIcon = { Icon(painterResource(R.drawable.ic_folder), null) })
+                }
+            } else Spacer(Modifier.size(14.dp))
+            val hint = when {
+                conv == "flat" -> if (online) "Message Everyone" else "Waiting for someone to join"
+                else -> if (online) "Message $title" else "$title is offline"
+            }
+            BasicTextField(draft, { draft = it }, Modifier.weight(1f).padding(vertical = 12.dp), maxLines = 5,
+                textStyle = TextStyle(color = Color.White, fontSize = 16.sp), cursorBrush = SolidColor(Palette.accent),
+                decorationBox = { field -> Box { if (draft.isEmpty()) Text(hint, color = Color.Gray, fontSize = 16.sp, maxLines = 1); field() } })
+            Round(R.drawable.ic_send, "Send", Palette.accent, enabled = online && draft.isNotBlank(), tint = Color.Black) { node.send(draft, conv); draft = "" }
         }
     }
 }
