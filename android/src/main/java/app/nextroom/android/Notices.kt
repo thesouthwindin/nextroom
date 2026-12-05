@@ -15,6 +15,7 @@ import android.graphics.drawable.Icon
 import android.media.AudioAttributes
 import android.media.SoundPool
 import android.net.Uri
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
@@ -65,7 +66,7 @@ private fun Node.opener(conv: String): PendingIntent {
 internal fun Node.notifyMessage(conv: String, sender: String, text: String, generic: String = "New message in Nextroom", quiet: Boolean = false) {
     if (!quiet) noticeLines.getOrPut(conv) { ArrayList() }.apply { add(NoticeLine(sender, text)); while (size > 8) removeAt(0) }
     fun base() = Notification.Builder(app, channel("chat", "Messages", AudioAttributes.USAGE_NOTIFICATION_COMMUNICATION_INSTANT))
-        .setSmallIcon(android.R.drawable.stat_notify_chat).setContentIntent(opener(conv)).setAutoCancel(true)
+        .setSmallIcon(R.drawable.ic_stat).setContentIntent(opener(conv)).setAutoCancel(true)
         .setCategory(Notification.CATEGORY_MESSAGE).setOnlyAlertOnce(quiet)
     val public = base().setContentTitle("Nextroom").setContentText(generic).build()
     val reply = PendingIntent.getBroadcast(app, conv.hashCode(), Intent(app, ReplyReceiver::class.java).putExtra("conv", conv),
@@ -84,19 +85,41 @@ internal fun Node.notifyMessage(conv: String, sender: String, text: String, gene
     runCatching { app.getSystemService(NotificationManager::class.java).notify(conv.hashCode(), b.build()) } // no POST_NOTIFICATIONS grant: unread badge only
 }
 
-/** Rings until answered, declined or the caller gives up (clearNotice), at most 30 s. */
+/**
+ * Rings until answered, declined or the caller gives up (clearNotice), at most 30 s. Answer and Decline on the notice;
+ * on a locked phone the full-screen intent wakes it into CallActivity, like a phone call.
+ */
 internal fun Node.notifyCall(key: String, caller: String) {
-    val n = Notification.Builder(app, channel("ring", "Calls", AudioAttributes.USAGE_NOTIFICATION_RINGTONE))
-        .setSmallIcon(android.R.drawable.stat_sys_phone_call).setContentIntent(opener(key)).setAutoCancel(true)
+    val peerId = key.removePrefix("call:")
+    val manager = app.getSystemService(NotificationManager::class.java)
+    fun screen(code: Int, answer: Boolean) = PendingIntent.getActivity(app, key.hashCode() + code,
+        Intent(app, CallActivity::class.java).putExtra(if (answer) "answer" else "peer", peerId), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+    val answer = screen(1, true)
+    val decline = PendingIntent.getBroadcast(app, key.hashCode() + 2, Intent(app, ReplyReceiver::class.java)
+        .setAction(ReplyReceiver.DECLINE).putExtra("conv", peerId), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+    val name = if (previews) caller else "Nextroom"
+    val b = Notification.Builder(app, channel("ring", "Calls", AudioAttributes.USAGE_NOTIFICATION_RINGTONE))
+        .setSmallIcon(R.drawable.ic_stat).setContentIntent(opener(key)).setAutoCancel(true)
         .setCategory(Notification.CATEGORY_CALL).setTimeoutAfter(30_000)
-        .setContentTitle("Nextroom").setContentText(if (previews) "$caller is calling" else "Incoming call in Nextroom")
-        .build().apply { flags = flags or Notification.FLAG_INSISTENT }
-    runCatching { app.getSystemService(NotificationManager::class.java).notify(key.hashCode(), n) }
+        .setContentTitle(name).setContentText(if (previews) "$caller is calling" else "Incoming call in Nextroom")
+    // Android 14+ lets the user take full-screen intents away; CallStyle is refused without one (or a call service).
+    val fullScreen = Build.VERSION.SDK_INT < 34 || manager.canUseFullScreenIntent()
+    if (fullScreen) b.setFullScreenIntent(screen(0, false), true)
+    if (fullScreen && Build.VERSION.SDK_INT >= 31) {
+        val photo = avatars[peerId]?.takeIf { previews }?.let { Icon.createWithData(it, 0, it.size) }
+        b.setStyle(Notification.CallStyle.forIncomingCall(Person.Builder().setName(name).setIcon(photo).setImportant(true).build(), decline, answer))
+    } else b.addAction(Notification.Action.Builder(null, "Decline", decline).build()).addAction(Notification.Action.Builder(null, "Answer", answer).build())
+    val n = b.build().apply { flags = flags or Notification.FLAG_INSISTENT }
+    runCatching { manager.notify(key.hashCode(), n) }
 }
 
-/** Reply from a notice. The node is offline while the app is off screen, so it comes online just long enough to send. */
+/**
+ * Reply from a notice (and Decline from a call notice). The node may be offline with the app off screen (Stay connected
+ * off), so it comes online just long enough to send.
+ */
 class ReplyReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
+        if (intent.action == DECLINE) { intent.getStringExtra("conv")?.let { (context.applicationContext as NextroomApp).node.declineCall(it) }; return }
         val text = RemoteInput.getResultsFromIntent(intent)?.getCharSequence(KEY)?.toString()?.trim()
         val conv = intent.getStringExtra("conv") ?: return
         val app = context.applicationContext as NextroomApp
@@ -130,13 +153,13 @@ class ReplyReceiver : BroadcastReceiver() {
         })
     }
 
-    companion object { const val KEY = "reply" }
+    companion object { const val KEY = "reply"; const val DECLINE = "decline" }
 }
 
 /**
  * Keeps the node online with the app closed (Settings › Stay connected, on by default), like a push service would.
- * Android requires a notice; its channel starts hidden (Android 13+ still runs the service and lists it under Active
- * apps), so nothing sits in the notification bar. Started from the app on screen, after a reboot and after an update;
+ * Android requires a notice: a minimized one (Silent section, no status-bar icon). A hidden channel made Samsung post
+ * its own "Nextroom is active" instead. Started from the app on screen, after a reboot and after an update;
  * the system restarts it if killed.
  */
 class PresenceService : Service() {
@@ -146,25 +169,30 @@ class PresenceService : Service() {
         val node = (application as NextroomApp).node
         if (!node.stayOnline || !Node.validName(node.name)) { stopSelf(); return START_NOT_STICKY }
         val manager = getSystemService(NotificationManager::class.java)
-        manager.createNotificationChannel(NotificationChannel("presence", "Stay connected", NotificationManager.IMPORTANCE_NONE))
+        manager.deleteNotificationChannel("presence") // older builds' hidden channel: Samsung shows its own "is active" notice for it
+        manager.createNotificationChannel(NotificationChannel("online", "Stay connected", NotificationManager.IMPORTANCE_MIN))
         val open = PendingIntent.getActivity(this, 8, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
-        val notice = Notification.Builder(this, "presence").setSmallIcon(android.R.drawable.stat_notify_chat)
-            .setContentTitle("Nextroom is online").setContentText("Messages and calls from this Wi-Fi reach you")
+        val notice = Notification.Builder(this, "online").setSmallIcon(R.drawable.ic_stat)
+            .setContentTitle("Nextroom").setContentText("Online for messages and calls")
             .setContentIntent(open).setOngoing(true).build()
         startForeground(ID, notice, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
+        running = true
         node.start()
         return START_STICKY
     }
 
     override fun onDestroy() {
+        running = false
         val app = application as NextroomApp
         if (app.visible == 0 && app.node.voice == null) app.node.stop()
     }
 
     companion object {
         private const val ID = 8
+        /** Started already: starting again would post the notice again after the user swiped it away (Android 14+ allows that). */
+        private var running = false
         // Refused when Android doesn't allow a start from where we are; the app starts it again next time it's opened.
-        fun start(context: Context) { runCatching { context.startForegroundService(Intent(context, PresenceService::class.java)) }
+        fun start(context: Context) { if (!running) runCatching { context.startForegroundService(Intent(context, PresenceService::class.java)) }
             .onFailure { Log.i(TAG, "presence not started: $it") } }
         fun stop(context: Context) { context.stopService(Intent(context, PresenceService::class.java)) }
     }

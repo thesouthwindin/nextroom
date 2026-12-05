@@ -2,6 +2,7 @@ package app.nextroom.android
 
 import android.Manifest
 import android.app.Application
+import android.app.KeyguardManager
 import android.content.Intent
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
@@ -150,6 +151,65 @@ class MainActivity : ComponentActivity() {
         val app = application as NextroomApp
         // A call keeps the node online (CallService); leaving the call then stops it.
         if (--app.visible == 0 && !isChangingConfigurations && !app.picking && node.voice == null && !node.stayOnline) node.stop()
+    }
+}
+
+/**
+ * A ringing or live call over the lock screen (the call notice's full-screen intent and Answer). Shows only the caller;
+ * the chat needs an unlock. Unlocked, Answer goes straight to the chat.
+ */
+class CallActivity : ComponentActivity() {
+    private val node get() = (application as NextroomApp).node
+    private val keyguard get() = getSystemService(KeyguardManager::class.java)
+    private var answer: String? = null
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
+        answer = intent.getStringExtra("answer")
+        setContent {
+            MaterialTheme(colorScheme = darkColorScheme(primary = Palette.accent)) {
+                Surface(Modifier.fillMaxSize(), color = Palette.chat, contentColor = Color.White) { CallScreen(node, ::finish, ::open) }
+            }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        answer = intent.getStringExtra("answer")
+    }
+
+    // Answered here rather than in onCreate: the call service may only start once we're in front.
+    override fun onResume() {
+        super.onResume()
+        val id = answer ?: return
+        answer = null
+        if (node.ringing.none { it.id == id }) return
+        node.joinVoice(id)
+        if (!keyguard.isKeyguardLocked) open(id)
+    }
+
+    /** To the chat. Locked, the call stays here (Answer and the title would otherwise ask for an unlock mid-ring). */
+    private fun open(conv: String) {
+        if (keyguard.isKeyguardLocked) return
+        startActivity(Intent(this, MainActivity::class.java).putExtra("conv", conv)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP))
+        finish()
+    }
+}
+
+@Composable
+private fun CallScreen(node: Node, done: () -> Unit, open: (String) -> Unit) {
+    val conv = node.voice?.conv ?: node.ringing.firstOrNull()?.id
+    if (conv == null) { LaunchedEffect(Unit) { done() }; return } // hung up, declined or gave up
+    val peer = node.known[conv]
+    val name = when { conv == "flat" -> "Everyone"; !node.previews -> "Nextroom"; else -> peer?.name ?: "…" }
+    Column(Modifier.fillMaxSize().safeDrawingPadding(), horizontalAlignment = Alignment.CenterHorizontally) {
+        Spacer(Modifier.weight(1f))
+        Avatar(name, peer?.color ?: 0, false, node.avatars[conv]?.takeIf { node.previews }, 120.dp)
+        Text(name, Modifier.padding(top = 16.dp), fontSize = 28.sp)
+        Spacer(Modifier.weight(2f))
+        CallBars(node, open)
     }
 }
 

@@ -467,7 +467,7 @@ class CallService : Service() {
             val open = Intent(context, MainActivity::class.java).putExtra("conv", v?.conv)
                 .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
             val b = Notification.Builder(context, "call")
-                .setSmallIcon(android.R.drawable.stat_sys_phone_call)
+                .setSmallIcon(R.drawable.ic_stat)
                 .setContentTitle(title)
                 .setContentText(if (v?.muted != false) "Muted" else "Microphone on")
                 .setOngoing(true)
