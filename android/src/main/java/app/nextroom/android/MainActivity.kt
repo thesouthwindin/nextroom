@@ -2,6 +2,7 @@ package app.nextroom.android
 
 import android.Manifest
 import android.app.Application
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
@@ -41,6 +42,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -58,22 +60,31 @@ class NextroomApp : Application() {
 
 class MainActivity : ComponentActivity() {
     private val node get() = (application as NextroomApp).node
-    private val askLocalNetwork = registerForActivityResult(ActivityResultContracts.RequestPermission()) {
-        node.stop(); node.start()
+    private val askPermissions = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
+        if (it[Manifest.permission.ACCESS_LOCAL_NETWORK] == true) { node.stop(); node.start() }
     }
+    /** Conversation a tapped notification asked for. */
+    private val openRequest = mutableStateOf<String?>(null)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        if (Build.VERSION.SDK_INT >= 37 &&
-            checkSelfPermission(Manifest.permission.ACCESS_LOCAL_NETWORK) != PackageManager.PERMISSION_GRANTED) {
-            askLocalNetwork.launch(Manifest.permission.ACCESS_LOCAL_NETWORK)
-        }
+        val wanted = buildList {
+            if (Build.VERSION.SDK_INT >= 37) add(Manifest.permission.ACCESS_LOCAL_NETWORK)
+            if (Build.VERSION.SDK_INT >= 33) add(Manifest.permission.POST_NOTIFICATIONS)
+        }.filter { checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED }
+        if (wanted.isNotEmpty()) askPermissions.launch(wanted.toTypedArray())
+        if (savedInstanceState == null) openRequest.value = intent.getStringExtra("conv")
         setContent {
             MaterialTheme(colorScheme = darkColorScheme(primary = Palette.accent)) {
-                Surface(Modifier.fillMaxSize(), color = Palette.chat, contentColor = Color.White) { Screen(node) }
+                Surface(Modifier.fillMaxSize(), color = Palette.chat, contentColor = Color.White) { Screen(node, openRequest) }
             }
         }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        openRequest.value = intent.getStringExtra("conv")
     }
 
     // Online only while the app is on screen (PLAN.md, background option a).
@@ -93,13 +104,21 @@ object Palette {
 }
 
 @Composable
-private fun Screen(node: Node) {
+private fun Screen(node: Node, openRequest: MutableState<String?>) {
     var open by rememberSaveable { mutableStateOf<String?>(null) }
+    var editing by rememberSaveable { mutableStateOf(false) }
+    LaunchedEffect(openRequest.value) {
+        openRequest.value?.let { open = it; editing = false; openRequest.value = null }
+    }
     Box(Modifier.safeDrawingPadding()) {
         val conv = open
         when {
-            !Node.validName(node.name) -> Setup(node)
-            conv == null -> Roster(node) { open = it }
+            !Node.validName(node.name) -> Profile(node, "Go online") { node.start() }
+            editing -> {
+                BackHandler { editing = false }
+                Profile(node, "Save") { editing = false }
+            }
+            conv == null -> Roster(node, { editing = true }) { open = it }
             else -> {
                 BackHandler { open = null }
                 Chat(node, conv) { open = null }
@@ -117,10 +136,11 @@ private fun Screen(node: Node) {
     }
 }
 
+/** First-run setup, and editing the profile later. */
 @Composable
-private fun Setup(node: Node) {
-    var name by rememberSaveable { mutableStateOf("") }
-    var color by rememberSaveable { mutableStateOf(0) }
+private fun Profile(node: Node, action: String, done: () -> Unit) {
+    var name by rememberSaveable { mutableStateOf(node.name) }
+    var color by rememberSaveable { mutableStateOf(node.color) }
     Column(Modifier.fillMaxSize().padding(24.dp), verticalArrangement = Arrangement.Center) {
         Text("Nextroom", fontSize = 28.sp, fontWeight = FontWeight.SemiBold)
         Text("Chat with the Macs on this Wi-Fi.", color = Color.Gray)
@@ -133,15 +153,18 @@ private fun Setup(node: Node) {
             }
         }
         Spacer(Modifier.size(24.dp))
-        Button({ node.setProfile(name, color); node.start() }, enabled = Node.validName(name)) { Text("Go online") }
+        Button({ node.setProfile(name, color); done() }, enabled = Node.validName(name)) { Text(action) }
     }
 }
 
 @Composable
-private fun Roster(node: Node, open: (String) -> Unit) {
+private fun Roster(node: Node, edit: () -> Unit, open: (String) -> Unit) {
     Column(Modifier.fillMaxSize()) {
         Column(Modifier.padding(20.dp, 16.dp)) {
-            Text("Nextroom", fontSize = 24.sp, fontWeight = FontWeight.SemiBold)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("Nextroom", Modifier.weight(1f), fontSize = 24.sp, fontWeight = FontWeight.SemiBold)
+                Box(Modifier.clip(CircleShape).clickable(onClickLabel = "Edit profile", onClick = edit)) { Avatar(node.name, node.color, false) }
+            }
             val count = node.peers.size
             Text(node.problem ?: when {
                 !node.online -> "Offline"
@@ -195,6 +218,7 @@ private fun Chat(node: Node, conv: String, back: () -> Unit) {
     DisposableEffect(conv) {
         node.showing = conv
         node.unread.remove(conv)
+        node.clearNotice(conv)
         onDispose { node.showing = null }
     }
     LaunchedEffect(messages.size) { if (messages.isNotEmpty()) list.animateScrollToItem(messages.size - 1) }
@@ -204,7 +228,7 @@ private fun Chat(node: Node, conv: String, back: () -> Unit) {
             Text(if (conv == "flat") "Everyone" else node.known[conv]?.name ?: "Chat", fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
         }
         LazyColumn(Modifier.weight(1f).padding(horizontal = 12.dp), state = list, verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            items(messages, key = { it.id }) { m -> Bubble(m, showSender = conv == "flat") }
+            items(messages, key = { it.id }) { m -> Bubble(node, m, showSender = conv == "flat") }
         }
         Row(Modifier.fillMaxWidth().padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
             OutlinedTextField(draft, { draft = it }, Modifier.weight(1f), placeholder = { Text("Message") }, maxLines = 5)
@@ -215,11 +239,16 @@ private fun Chat(node: Node, conv: String, back: () -> Unit) {
 }
 
 @Composable
-private fun Bubble(m: ChatMessage, showSender: Boolean) {
+private fun Bubble(node: Node, m: ChatMessage, showSender: Boolean) {
     Column(Modifier.fillMaxWidth(), horizontalAlignment = if (m.outgoing) Alignment.End else Alignment.Start) {
         if (showSender && !m.outgoing) Text(m.senderName, color = Palette.color(m.senderColor), fontSize = 12.sp)
         Text(m.body, Modifier.widthIn(max = 300.dp).clip(RoundedCornerShape(16.dp))
             .background(if (m.outgoing) Palette.outgoing else Palette.incoming).padding(12.dp, 8.dp))
-        m.status?.let { Text(it, color = Color.Gray, fontSize = 11.sp) }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            m.status?.let { Text(it, color = Color.Gray, fontSize = 11.sp) }
+            if (m.settled && m.acked.size < m.recipients.size && node.retryTargets(m).isNotEmpty()) {
+                TextButton({ node.retry(m) }) { Text("Retry", fontSize = 12.sp) }
+            }
+        }
     }
 }

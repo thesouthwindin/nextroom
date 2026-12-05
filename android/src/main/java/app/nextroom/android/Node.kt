@@ -1,6 +1,11 @@
 package app.nextroom.android
 
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
 import android.content.Context
+import android.content.Intent
 import android.net.nsd.NsdManager
 import android.net.nsd.NsdServiceInfo
 import android.net.wifi.WifiManager
@@ -170,7 +175,7 @@ class Node(context: Context) {
             override fun onServiceUnregistered(info: NsdServiceInfo) {}
             override fun onUnregistrationFailed(info: NsdServiceInfo, code: Int) {}
         }
-        nsd.registerService(info, NsdManager.PROTOCOL_DNS_SD, registration)
+        try { nsd.registerService(info, NsdManager.PROTOCOL_DNS_SD, registration) } catch (e: SecurityException) { noLocalNetwork(e) }
     }
 
     private fun browse() {
@@ -183,7 +188,13 @@ class Node(context: Context) {
             override fun onDiscoveryStopped(type: String) {}
         }
         discovery = listener
-        nsd.discoverServices(SERVICE, NsdManager.PROTOCOL_DNS_SD, listener)
+        try { nsd.discoverServices(SERVICE, NsdManager.PROTOCOL_DNS_SD, listener) } catch (e: SecurityException) { noLocalNetwork(e) }
+    }
+
+    /** Android 17 throws instead of failing when local network access isn't granted; granting it restarts the node. */
+    private fun noLocalNetwork(e: SecurityException) {
+        Log.i(TAG, "nsd refused: $e")
+        problem = "Allow Nextroom to find devices on your local network in Settings"
     }
 
     private fun resolve(info: NsdServiceInfo) {
@@ -339,9 +350,25 @@ class Node(context: Context) {
             targets.mapNotNull { it.peer }.associate { it.id to it.session })
         messages += message
         seen += message.id
+        transmit(message, targets)
+    }
+
+    /** Unconfirmed recipients still on the session the message was sent to (Mac: retryTargets). Reads Compose state. */
+    fun retryTargets(m: ChatMessage): List<Link> =
+        m.recipients.filter { (id, s) -> id !in m.acked && peers[id]?.session == s }.keys.mapNotNull { links[it] }
+
+    /** Same UUID, so a receiver that already has it just ACKs again. Silent, like the Mac. */
+    fun retry(m: ChatMessage) {
+        val targets = retryTargets(m)
+        if (targets.isEmpty()) return
+        m.settled = false
+        transmit(m, targets)
+    }
+
+    private fun transmit(message: ChatMessage, targets: List<Link>) {
         for (link in targets) {
             val p = link.peer ?: continue
-            link.send(Frame.Msg(message.id, if (conv == "flat") "flat" else p.id, p.session, body))
+            link.send(Frame.Msg(message.id, if (message.conv == "flat") "flat" else p.id, p.session, message.body))
         }
         val sent = session
         main.postDelayed({ if (session == sent) message.settled = true }, 5000)
@@ -354,8 +381,27 @@ class Node(context: Context) {
         link.send(Frame.Ack(f.id))
         if (!seen.add(f.id)) return // duplicate: ACK again, show once
         messages += ChatMessage(f.id, conv, peer.name, peer.color, f.body, false)
-        if (showing != conv) unread[conv] = (unread[conv] ?: 0) + 1
+        if (showing != conv) { unread[conv] = (unread[conv] ?: 0) + 1; notify(conv) }
     }
+
+    /** Generic notice like the Mac: no names or bodies. One per conversation; tapping opens it. */
+    private fun notify(conv: String) {
+        val manager = app.getSystemService(NotificationManager::class.java)
+        manager.createNotificationChannel(NotificationChannel("messages", "Messages", NotificationManager.IMPORTANCE_HIGH))
+        val open = Intent(app, MainActivity::class.java).putExtra("conv", conv)
+            .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+        val tap = PendingIntent.getActivity(app, conv.hashCode(), open, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+        val notice = Notification.Builder(app, "messages")
+            .setSmallIcon(android.R.drawable.stat_notify_chat)
+            .setContentTitle("Nextroom")
+            .setContentText("New message in Nextroom")
+            .setContentIntent(tap)
+            .setAutoCancel(true)
+            .build()
+        runCatching { manager.notify(conv.hashCode(), notice) } // no POST_NOTIFICATIONS grant: unread badge only
+    }
+
+    fun clearNotice(conv: String) { app.getSystemService(NotificationManager::class.java).cancel(conv.hashCode()) }
 
     private fun acked(id: UUID, peerId: String) {
         val m = messages.lastOrNull { it.id == id && it.outgoing && peerId in it.recipients } ?: return
