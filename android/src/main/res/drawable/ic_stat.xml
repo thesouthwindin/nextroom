@@ -1,0 +1,5 @@
+<!-- The Mac's menu bar glyph (Resources/make-icon.swift mark, cropped like glyph()), for the status bar. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="24dp" android:height="24dp" android:viewportWidth="564" android:viewportHeight="564">
+    <path android:fillColor="#FFFFFFFF" android:fillType="evenOdd"
+        android:pathData="M160,510 L480,510 L480,160 A160,160 0 0 0 160,160 L160,430 L84,564 Z M404,330 A26,26 0 1 0 456,330 A26,26 0 1 0 404,330 Z" />
+</vector>
