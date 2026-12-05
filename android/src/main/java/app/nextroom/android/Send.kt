@@ -31,15 +31,19 @@ import kotlin.concurrent.thread
 /** A receive or send in progress, for its job and the card's Cancel. */
 interface Running {
     fun cancel()
+    /** Stops this attempt and keeps the job for resume. Main thread. */
+    fun pause(reason: String)
 }
 
 /**
  * One accepted outgoing offer, like the Mac's TransferSender: dial the receiver's port with the chat link's mutual TLS,
  * lane 0 sends hello and reads the receiver's replies, up to 7 more lanes join with the token, and numbered frames go to
- * the lane with the least queued. No resume journal: a lost connection or a local problem ends the send.
+ * the lane with the least queued. A lost connection or a local problem pauses (the Mac keeps what it verified); the Mac's
+ * ResumeRequest starts a new Sender with `rebuild`, which reads the sources again so changed files are noticed.
  */
 class Sender(private val node: Node, private val t: FileTransfer, private val host: InetAddress, private val port: Int,
-             private val token: String, private val expectedKey: String, context: Context) : Running {
+             private val token: String, private val expectedKey: String, context: Context,
+             private val rebuild: Boolean = false) : Running {
     private class Lane(val socket: SSLSocket) {
         val writer: ExecutorService = Executors.newSingleThreadExecutor()
         var queued = 0L
@@ -49,7 +53,8 @@ class Sender(private val node: Node, private val t: FileTransfer, private val ho
     private val lanes = ArrayList<Lane>()
     private var seq = 0L
     @Volatile private var stopped = false
-    private val stream = SendStream(t.entries, ::send)
+    @Volatile private var stream = SendStream(t.entries, ::send)
+    private val resolver = context.contentResolver
     private val flow = ReentrantLock() // ACK window
     private val acks = flow.newCondition()
     private var reserved = 0L
@@ -64,11 +69,18 @@ class Sender(private val node: Node, private val t: FileTransfer, private val ho
     fun start() {
         wifi.acquire()
         thread(name = "nextroom-send") {
+            if (rebuild) {
+                // A share-sheet grant ends with the activity that got it; a folder's lasts (taken persistable).
+                val entries = try { Sources.of(resolver, t.tree, t.shared) } catch (e: Exception) { Log.i(TAG, "send sources gone: $e"); emptyList() }
+                if (entries.isEmpty()) return@thread end("The files can’t be read any more.", paused = false, cancelPeer = true)
+                stream = SendStream(entries, ::send)
+            }
             val first = try { dial() } catch (e: SendError) { return@thread end(e.message) } catch (e: Exception) {
                 Log.i(TAG, "send connect failed: $e")
                 return@thread end("Couldn’t connect to the other Mac.")
             }
             try {
+                first.soTimeout = STALL // lane 0 hears an ACK at least every 8 MiB; silence means the Mac stopped or vanished
                 first.outputStream.apply { write(TKind.frame(TKind.HELLO, token.toByteArray())); flush() }
             } catch (e: IOException) { first.close(); return@thread end("Connection lost.") }
             synchronized(lock) { if (stopped) return@thread first.close() else lanes += Lane(first) }
@@ -81,10 +93,10 @@ class Sender(private val node: Node, private val t: FileTransfer, private val ho
                 Log.i(TAG, "send done sent=${stream.sent} lanes=${synchronized(lock) { lanes.size }}")
                 report(force = true) // now the Mac verifies; COMPLETE ends it
             } catch (e: SendError) {
-                fail(e.message!!)
+                end(e.message) // paused: the Mac keeps what it verified, and a resume sends the new version
             } catch (e: Exception) {
                 Log.i(TAG, "send read failed: $e")
-                fail("A file couldn’t be read.")
+                end("A file couldn’t be read.")
             }
         }
     }
@@ -168,26 +180,32 @@ class Sender(private val node: Node, private val t: FileTransfer, private val ho
                         acked = maxOf(acked, ByteBuffer.wrap(p).long)
                         acks.signalAll()
                     }
-                    TKind.COMPLETE -> return end(null)
-                    TKind.CANCEL -> return end("Cancelled")
-                    TKind.FAILURE -> return end(String(p).ifBlank { "The other Mac couldn’t save the files." })
+                    TKind.COMPLETE -> return end(null, paused = false)
+                    TKind.CANCEL -> return end("Cancelled", paused = false)
+                    TKind.FAILURE -> return end(String(p).ifBlank { "The other Mac couldn’t save the files." }, paused = false)
                 }
             }
         } catch (e: Exception) {
+            Log.i(TAG, "send replies ended: $e")
             end("Connection lost.")
         }
     }
 
-    override fun cancel() { thread { fail("Cancelled") } }
-
-    /** Tell the receiver to throw its part away (the phone can't resume), then end. */
-    private fun fail(reason: String) {
-        synchronized(lock) { lanes.firstOrNull() }?.let { write(it, TKind.frame(TKind.CANCEL)) }
-        end(reason)
+    /** Tells the receiver to throw its part away, then ends. */
+    override fun cancel() {
+        thread {
+            synchronized(lock) { lanes.firstOrNull() }?.let { write(it, TKind.frame(TKind.CANCEL)) }
+            end("Cancelled", paused = false)
+        }
     }
 
-    /** `reason` null = the Mac verified and saved everything. */
-    private fun end(reason: String?) {
+    override fun pause(reason: String) = end(reason)
+
+    /**
+     * `reason` null = the Mac verified and saved everything. Paused keeps the job; `cancelPeer` also withdraws it from the Mac
+     * over the chat link (no transfer connection exists yet).
+     */
+    private fun end(reason: String?, paused: Boolean = reason != null, cancelPeer: Boolean = false) {
         val all = synchronized(lock) {
             if (stopped) return
             stopped = true
@@ -196,21 +214,19 @@ class Sender(private val node: Node, private val t: FileTransfer, private val ho
         flow.withLock { acks.signalAll() }
         resume.offer(-1 to 0L)
         wifi.release()
-        Log.i(TAG, "send end: ${reason ?: "complete"} bytes=${stream.sent} ms=${SystemClock.elapsedRealtime() - started}")
+        Log.i(TAG, "send end: ${if (paused) "paused, " else ""}${reason ?: "complete"} bytes=${stream.sent} ms=${SystemClock.elapsedRealtime() - started}")
         // Let a final cancel reach the Mac before the lanes close.
         handler.postDelayed({ thread { all.forEach { it.writer.shutdownNow(); runCatching { it.socket.close() } } } }, 1000)
         val done = stream.sent
         node.post {
             t.done = done
-            t.active = false
-            t.status = reason ?: "Sent"
-            node.transferEnded(t.offer.id)
-            t.watcher?.invoke(done, true)
+            node.transferEnded(t, this, reason ?: "Sent", paused, cancelPeer)
         }
     }
 
     companion object {
         const val LANES = 8 // the Mac's router-path count
+        const val STALL = 60_000 // ms; ACKs come every 8 MiB, so this allows links down to ~140 KB/s
     }
 }
 
@@ -223,6 +239,9 @@ object Sources {
     private fun clean(name: String?) = name?.replace('/', ':')?.takeUnless { it.isBlank() || it == "." || it == ".." } ?: "Untitled"
 
     private fun now() = System.currentTimeMillis() / 1000.0
+
+    /** What a send offers: a picked folder, or else shared files. */
+    fun of(resolver: ContentResolver, tree: Uri?, shared: List<Uri>) = if (tree != null) tree(resolver, tree) else shared(resolver, shared)
 
     /** Shared files; same-name items get " 2", " 3"… so the receiver doesn't refuse them. */
     fun shared(resolver: ContentResolver, uris: List<Uri>): List<SendEntry> {

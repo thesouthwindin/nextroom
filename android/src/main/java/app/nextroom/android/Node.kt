@@ -101,6 +101,7 @@ class Node(context: Context) {
     private val running = HashMap<UUID, Running>()
     /** Offers made while that person's link was down (the folder picker's turn on screen drops links). */
     private val unsent = HashSet<UUID>()
+    private var lastRetry = 0L
     private var server: SSLServerSocket? = null
     private var multicast: WifiManager.MulticastLock? = null
     private val nsd = app.getSystemService(NsdManager::class.java)
@@ -111,6 +112,15 @@ class Node(context: Context) {
     private var resolving = false
     private val heartbeat = object : Runnable {
         override fun run() { tick(); main.postDelayed(this, 5000) }
+    }
+    internal val jobs = Jobs(app)
+
+    init {
+        // Paused jobs from an earlier run come back as cards in that person's chat (Mac: restoreJobs).
+        for (t in jobs.restore(app.contentResolver)) {
+            if (t.peerId !in known) known[t.peerId] = Peer(t.peerId, t.peerName, 0, "", 0)
+            messages += ChatMessage(t.offer.id, t.peerId, if (t.outgoing) name else t.peerName, 0, "", t.outgoing, transfer = t)
+        }
     }
 
     fun post(block: () -> Unit) { main.post(block) }
@@ -285,6 +295,11 @@ class Node(context: Context) {
         for (link in links.values.toList()) if (now - link.lastSeen > 15_000) link.close() else link.send(Frame.Ping)
         for (link in pending.toList()) if (link.peer == null && now - link.opened > 10_000) link.close()
         dialListed()
+        // A Mac that missed the drop (Wi-Fi gone, no reset reached it) ignores resumes until its old attempt dies: keep asking.
+        if (now - lastRetry >= 30_000) {
+            lastRetry = now
+            for (m in messages) m.transfer?.takeIf { it.paused && it.peerId in links }?.let(::resume)
+        }
     }
 
     // MARK: Frames
@@ -304,9 +319,8 @@ class Node(context: Context) {
             is Frame.Offer -> offered(frame, peer)
             is Frame.OfferReply -> replied(frame, peer, link)
             is Frame.OfferCancel -> offerCancelled(frame.id, peer.id)
-            // No resume journal yet: a paused transfer can't continue, so the Mac drops it (its own rule for unknown jobs).
-            is Frame.ResumeAsk -> link.send(Frame.OfferCancel(frame.id))
-            is Frame.ResumeRequest -> link.send(Frame.OfferCancel(frame.id))
+            is Frame.ResumeAsk -> resumeAsked(frame.id, peer, link)
+            is Frame.ResumeRequest -> resumeRequested(frame, peer, link)
             else -> {} // transfer, speed and voice frames: this build announces protocol 1 and ignores them
         }
     }
@@ -337,6 +351,8 @@ class Node(context: Context) {
         backoff.remove(f.id)
         Log.i(TAG, "online: ${peer.name} v${peer.version}")
         for (m in messages) if (m.conv == f.id && unsent.remove(m.id)) m.transfer?.let { link.send(it.offer) }
+        // Mac: resumePaused. The receiver reopens; the Mac does the same for what it receives from us.
+        for (m in messages) m.transfer?.takeIf { it.peerId == f.id && !it.outgoing && it.paused }?.let(::resume)
     }
 
     /** The user confirmed the replacement key; the next hello from that install is accepted. */
@@ -400,21 +416,56 @@ class Node(context: Context) {
     private fun offered(f: Frame.Offer, peer: Peer) {
         // The Mac's receivedOffer checks.
         if (f.names.isEmpty() || f.itemCount < f.names.size || f.totalBytes < 0 || messages.any { it.id == f.id }) return
-        val t = FileTransfer(f.copy(names = f.names.map { it.replace('/', ':') }), peer.id)
+        val t = FileTransfer(f.copy(names = f.names.map { it.replace('/', ':') }), peer.id, peer.name)
         messages += ChatMessage(f.id, peer.id, peer.name, peer.color, "", false, transfer = t)
         if (showing != peer.id) { unread[peer.id] = (unread[peer.id] ?: 0) + 1; notify(peer.id, "Incoming files in Nextroom") }
     }
 
     fun accept(t: FileTransfer) {
-        val key = pins.getString(t.peerId, null)
-        if (t.peerId !in links || key == null) return run { t.status = "Not connected" }
-        val r = Receiver(this, t, known[t.peerId]?.name ?: "Mac", key, app)
+        if (t.peerId !in links || pins.getString(t.peerId, null) == null) return run { t.status = "Not connected" }
+        receive(t, resuming = false)
+    }
+
+    /** Mac: startReceiver. A fresh one-use listener, announced with OfferReply the first time and ResumeRequest after a pause. */
+    private fun receive(t: FileTransfer, resuming: Boolean) {
+        val key = pins.getString(t.peerId, null) ?: return
+        val r = Receiver(this, t, key, app)
         running[t.offer.id] = r
         t.status = "Receiving"
         t.active = true
-        r.start { port -> links[t.peerId]?.send(Frame.OfferReply(t.offer.id, true, port, r.token)) ?: r.cancel() }
+        t.paused = false
+        r.start { port ->
+            links[t.peerId]?.send(if (resuming) Frame.ResumeRequest(t.offer.id, port, r.token) else Frame.OfferReply(t.offer.id, true, port, r.token))
+                ?: if (resuming) r.pause("Not connected.") else r.cancel()
+        }
         TransferJob.schedule(app, t)
     }
+
+    /** Mac: resumeJob. The receiver reopens; a sender asks its receiver to. */
+    fun resume(t: FileTransfer) {
+        if (!t.paused || t.offer.id in running) return
+        val link = links[t.peerId] ?: return run { t.status = "Paused · ${t.peerName} isn’t online." }
+        if (t.outgoing) link.send(Frame.ResumeAsk(t.offer.id)) else receive(t, resuming = true)
+    }
+
+    /** The Mac's sender wants to continue. A receive still running here is stale (the Mac already gave up on it): replace it. */
+    private fun resumeAsked(id: UUID, peer: Peer, link: Link) {
+        val t = messages.firstOrNull { it.id == id && it.conv == peer.id && !it.outgoing }?.transfer
+        if (t == null || !(t.paused || id in running)) return link.send(Frame.OfferCancel(id)) // we no longer have it: let the Mac clean up
+        running.remove(id)?.pause("Reconnecting.")
+        receive(t, resuming = true)
+    }
+
+    /** The Mac's receiver reopened (Mac: receivedResumeRequest): dial its new port with the new token. */
+    private fun resumeRequested(f: Frame.ResumeRequest, peer: Peer, link: Link) {
+        val t = messages.firstOrNull { it.id == f.id && it.conv == peer.id && it.outgoing }?.transfer
+        if (t == null || !(t.paused || f.id in running)) return link.send(Frame.OfferCancel(f.id))
+        running.remove(f.id)?.pause("Reconnecting.")
+        if (!startSender(t, link, f.port, f.token, rebuild = true)) t.status = "Paused · Couldn’t connect."
+    }
+
+    /** For the job when Android stops it. */
+    fun pause(t: FileTransfer, reason: String) { running[t.offer.id]?.pause(reason) }
 
     /** A receive or send still running, for its job. */
     fun running(id: UUID): FileTransfer? = if (id in running) messages.firstOrNull { it.id == id }?.transfer else null
@@ -424,22 +475,47 @@ class Node(context: Context) {
         t.status = "Declined"
     }
 
+    /** Cancel, or Discard on a paused card: the Mac drops its part too (if it's offline, it learns when it asks to resume). */
     fun cancel(t: FileTransfer) {
         running[t.offer.id]?.cancel() ?: run {
-            if (!t.outgoing || t.status != FileTransfer.WAITING) return
-            if (!unsent.remove(t.offer.id)) links[t.peerId]?.send(Frame.OfferCancel(t.offer.id))
-            t.active = false
-            t.status = "Cancelled"
+            when {
+                t.paused -> {
+                    links[t.peerId]?.send(Frame.OfferCancel(t.offer.id))
+                    discardPaused(t)
+                }
+                t.outgoing && t.status == FileTransfer.WAITING -> {
+                    if (!unsent.remove(t.offer.id)) links[t.peerId]?.send(Frame.OfferCancel(t.offer.id))
+                    finish(t, "Cancelled")
+                }
+            }
+        }
+    }
+
+    private fun discardPaused(t: FileTransfer) {
+        t.saver?.let { s -> thread { s.discard() } }
+        finish(t, "Cancelled")
+    }
+
+    /** The job is over for good: drop its journal and, once no other job uses it, the folder grant. */
+    private fun finish(t: FileTransfer, status: String) {
+        t.active = false
+        t.paused = false
+        t.status = status
+        jobs.delete(t.offer.id)
+        val tree = t.tree ?: return
+        if (messages.none { m -> m.transfer.let { it != null && it !== t && it.tree == tree && (it.paused || it.active) } }) {
+            runCatching { app.contentResolver.releasePersistableUriPermission(tree, Intent.FLAG_GRANT_READ_URI_PERMISSION) }
         }
     }
 
     /** Offers files to one person (never the flat chat), like the Mac's offer(_:summary:to:). False if they're unknown. */
-    fun sendFiles(peerId: String, entries: List<SendEntry>): Boolean {
-        if (peerId !in known) return false
+    fun sendFiles(peerId: String, entries: List<SendEntry>, tree: android.net.Uri? = null, shared: List<android.net.Uri> = emptyList()): Boolean {
+        val peer = known[peerId] ?: return false
         val tops = entries.filter { '/' !in it.p }.map { it.p }
         if (tops.isEmpty()) return true
         val f = Frame.Offer(UUID.randomUUID(), tops.take(Wire.MAX_OFFER_NAMES).map { it.take(255) }, tops.size, entries.sumOf { it.s })
-        val t = FileTransfer(f, peerId, outgoing = true, entries = entries).apply { status = FileTransfer.WAITING; active = true }
+        val t = FileTransfer(f, peerId, peer.name, outgoing = true, entries = entries, tree = tree, shared = shared)
+            .apply { status = FileTransfer.WAITING; active = true }
         messages += ChatMessage(f.id, peerId, name, color, "", true, transfer = t)
         links[peerId]?.send(f) ?: unsent.add(f.id)
         return true
@@ -449,29 +525,50 @@ class Node(context: Context) {
     private fun replied(f: Frame.OfferReply, peer: Peer, link: Link) {
         val t = messages.firstOrNull { it.id == f.id && it.conv == peer.id && it.outgoing }?.transfer ?: return
         if (t.status != FileTransfer.WAITING) return
-        val key = pins.getString(peer.id, null)
-        val host = link.address
-        if (!f.accepted || f.port == null || f.token == null || key == null || host == null) {
-            t.active = false
-            t.status = if (f.accepted) "Couldn’t connect" else "Declined"
-            return
+        if (!f.accepted || f.port == null || f.token == null || !startSender(t, link, f.port, f.token, rebuild = false)) {
+            finish(t, if (f.accepted) "Couldn’t connect" else "Declined")
         }
-        Log.i(TAG, "offer accepted: ${host.hostAddress} port ${f.port}")
+    }
+
+    /** Mac: startSender. Dials the receiver's port on the chat link's address; false without a pinned key or address. */
+    private fun startSender(t: FileTransfer, link: Link, port: Int, token: String, rebuild: Boolean): Boolean {
+        val key = pins.getString(t.peerId, null) ?: return false
+        val host = link.address ?: return false
+        Log.i(TAG, "sending to ${host.hostAddress} port $port${if (rebuild) " (resume)" else ""}")
         t.status = "Sending"
-        val s = Sender(this, t, host, f.port, f.token, key, app)
-        running[f.id] = s
+        t.active = true
+        t.paused = false
+        val s = Sender(this, t, host, port, token, key, app, rebuild)
+        running[t.offer.id] = s
         s.start()
         TransferJob.schedule(app, t)
+        if (!rebuild) jobs.save(t) // a folder send can now be resumed, even after this process is gone
+        return true
     }
 
     private fun offerCancelled(id: UUID, peerId: String) {
         val t = messages.firstOrNull { it.id == id && it.conv == peerId }?.transfer ?: return
         running[id]?.cancel() ?: run {
-            if (t.status == null || t.status == FileTransfer.WAITING) { t.active = false; t.status = "Cancelled" }
+            if (t.paused) discardPaused(t)
+            else if (t.status == null || t.status == FileTransfer.WAITING) finish(t, "Cancelled")
         }
     }
 
-    fun transferEnded(id: UUID) { running.remove(id) }
+    /** An attempt ended. Paused keeps the journal; anything else ends the job. An attempt a newer one replaced changes nothing. */
+    fun transferEnded(t: FileTransfer, r: Running, status: String, paused: Boolean, cancelPeer: Boolean = false) {
+        if (running[t.offer.id] !== r) return
+        running.remove(t.offer.id)
+        if (cancelPeer) links[t.peerId]?.send(Frame.OfferCancel(t.offer.id))
+        if (paused) {
+            t.active = false
+            t.paused = true
+            t.status = "Paused · $status"
+            jobs.save(t)
+        } else {
+            finish(t, status)
+        }
+        t.watcher?.invoke(t.done, true)
+    }
 
     /** Generic notice like the Mac: no names or bodies. One per conversation; tapping opens it. */
     private fun notify(conv: String, text: String = "New message in Nextroom") {

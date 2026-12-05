@@ -154,7 +154,7 @@ private fun Screen(node: Node, openRequest: MutableState<String?>, shared: Mutab
                 Roster(node, { editing = true }, sharing = uris.size, stopSharing = { shared.value = null }) { id ->
                     shared.value = null
                     open = id
-                    prepare(context, node, id) { Sources.shared(context.contentResolver, uris) }
+                    prepare(context, node, id, shared = uris)
                 }
             }
             conv == null -> Roster(node, { editing = true }) { open = it }
@@ -197,16 +197,16 @@ private fun Profile(node: Node, action: String, done: () -> Unit) {
 }
 
 /** Builds the entries off the main thread (SAF and size queries are slow), then offers them. */
-private fun prepare(context: android.content.Context, node: Node, peerId: String, build: () -> List<SendEntry>) {
+private fun prepare(context: android.content.Context, node: Node, peerId: String, tree: Uri? = null, shared: List<Uri> = emptyList()) {
     thread(name = "nextroom-prepare") {
-        val entries = try { build() } catch (e: Exception) {
+        val entries = try { Sources.of(context.contentResolver, tree, shared) } catch (e: Exception) {
             Log.i(TAG, "prepare failed: $e")
             emptyList()
         }
         node.post {
             val problem = when {
                 entries.isEmpty() -> "Couldn’t read those files"
-                !node.sendFiles(peerId, entries) -> "They’re not on this network"
+                !node.sendFiles(peerId, entries, tree, shared) -> "They’re not on this network"
                 else -> null
             }
             problem?.let { Toast.makeText(context, it, Toast.LENGTH_SHORT).show() }
@@ -281,7 +281,11 @@ private fun Chat(node: Node, conv: String, back: () -> Unit) {
     val app = context.applicationContext as NextroomApp
     val pickFolder = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { tree ->
         app.picking = false
-        if (tree != null) prepare(context, node, conv) { Sources.tree(context.contentResolver, tree) }
+        if (tree != null) {
+            // Kept past this process so a paused send can resume; released when the job ends (Node.finish).
+            runCatching { context.contentResolver.takePersistableUriPermission(tree, Intent.FLAG_GRANT_READ_URI_PERMISSION) }
+            prepare(context, node, conv, tree = tree)
+        }
     }
     DisposableEffect(conv) {
         node.showing = conv
@@ -340,12 +344,14 @@ private fun TransferCard(node: Node, t: FileTransfer) {
                 TextButton({ node.accept(t) }) { Text("Accept") }
                 TextButton({ node.decline(t) }) { Text("Decline") }
             }
-            t.active -> {
+            t.active || t.paused -> {
                 LinearProgressIndicator({ if (t.offer.totalBytes > 0) t.done.toFloat() / t.offer.totalBytes else 0f },
                     Modifier.fillMaxWidth().padding(vertical = 6.dp))
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(status, Modifier.weight(1f, fill = false), color = Color.Gray, fontSize = 13.sp)
-                    TextButton({ node.cancel(t) }) { Text("Cancel") }
+                Text(status, color = Color.Gray, fontSize = 13.sp)
+                Row(Modifier.align(Alignment.End)) {
+                    // Like the Mac's paused card: Discard and Resume (only while they're online).
+                    if (t.paused) TextButton({ node.resume(t) }, enabled = t.peerId in node.peers) { Text("Resume") }
+                    TextButton({ node.cancel(t) }) { Text(if (t.paused) "Discard" else "Cancel") }
                 }
             }
             else -> Text(status, color = Color.Gray, fontSize = 13.sp)

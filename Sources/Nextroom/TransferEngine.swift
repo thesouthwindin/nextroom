@@ -415,6 +415,7 @@ final class TransferReceiver {
     private var startedAt = Date()
     private var manifestSeconds = 0.0
     private var resumedFrom: Int64 = 0
+    private var lastFrame = Date()
 
     static func stagingURL(in destination: URL, id: UUID) -> URL {
         destination.appending(path: ".nextroom-\(id.uuidString)", directoryHint: .isDirectory)
@@ -457,9 +458,20 @@ final class TransferReceiver {
             queue.asyncAfter(deadline: .now() + 60) { [weak self] in
                 if self?.authenticated == false { self?.end(.paused("The other Mac didn’t connect.")) }
             }
+            watch()
         } catch {
             queue.async { self.end(.paused("The destination folder isn’t available.")) }
             ready(nil)
+        }
+    }
+
+    /// Runs on `queue`. A sender silent for 30 s once the manifest is in (stopped, asleep, or its Wi-Fi gone without a reset
+    /// reaching us) pauses the receive; otherwise dead connections linger and its resume is ignored.
+    private func watch() {
+        queue.asyncAfter(deadline: .now() + 5) { [weak self] in
+            guard let self, !finished else { return }
+            if ready, Date().timeIntervalSince(lastFrame) > 30 { return end(.paused("Connection lost.")) }
+            watch()
         }
     }
 
@@ -559,6 +571,7 @@ final class TransferReceiver {
     /// Runs on `queue`. Numbered frames wait until every earlier one has been handled.
     private func arrive(_ kind: TKind, _ payload: Data) {
         guard !finished else { return }
+        lastFrame = Date()
         guard kind == .seq else { _ = process(kind, payload); return drain() } // hello, cancel
         guard reorder.insert(payload) else {
             connection?.send(content: TransferWire.frame(.failure, Data("Damaged data from the other Mac.".utf8)),

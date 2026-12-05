@@ -110,32 +110,57 @@ class ReceiveError(message: String) : Exception(message)
 
 /** Where received files go: MediaStore on the phone, memory in tests. */
 interface Saver {
-    /** A new file, invisible to other apps until publish. `path` is relative and starts with the top item's name. */
-    fun open(path: String): OutputStream
+    /**
+     * The file for `path`, invisible to other apps until publish: the one an earlier attempt made, cut to `from` bytes and
+     * positioned there, or a new one. `path` is relative and starts with the top item's name.
+     */
+    fun open(path: String, from: Long): OutputStream
     fun publish()
+    /** Deletes every file made so far; the saver can be used again. */
     fun discard()
 }
+
+/** One manifest entry as the Mac sends it (TransferWire.swift ManifestEntry); equality spots items that changed while paused. */
+data class ManifestEntry(val p: String, val k: String, val s: Long, val m: Double, val t: String? = null, val x: Int? = null) {
+    fun json(): JSONObject = JSONObject().put("p", p).put("k", k).put("s", s).put("m", m).also { o ->
+        t?.let { o.put("t", it) }; x?.let { o.put("x", it) }
+    }
+
+    companion object {
+        fun from(o: JSONObject) = ManifestEntry(o.getString("p"), o.getString("k"), o.getLong("s"), o.optDouble("m", 0.0),
+            if (o.has("t")) o.getString("t") else null, if (o.has("x")) o.getInt("x") else null)
+        fun list(a: JSONArray) = (0 until a.length()).map { from(a.getJSONObject(it)) }
+        fun json(entries: List<ManifestEntry>) = JSONArray().apply { entries.forEach { put(it.json()) } }
+    }
+}
+
+/**
+ * What a receive keeps between attempts, like the Mac's JobJournal: the last manifest, the first entry not yet verified
+ * (`cursor`) and the verified bytes in it (`offset`). Written by ReceiveStream under the caller's lock.
+ */
+class ReceiveJournal(var manifest: List<ManifestEntry> = emptyList(), var cursor: Int = 0, var offset: Long = 0)
 
 /**
  * One incoming transfer after the connection is up, like the Mac's TransferReceiver.process: numbered frames from any lane
  * are put back in order, the manifest is checked, data is written and checked per digest, done publishes.
- * Not thread-safe: the caller holds one lock. No resume journal yet, so every attempt starts at zero.
+ * Not thread-safe: the caller holds one lock. `journal` carries verified work from an earlier attempt and is kept up to date.
  */
 class ReceiveStream(private val token: String, private val itemCount: Int, private val peerName: String,
-                    private val saver: Saver, private val reply: (Int, ByteArray) -> Unit) {
-    private class Entry(val p: String, val k: String, val s: Long)
-
+                    private val saver: Saver, private val journal: ReceiveJournal = ReceiveJournal(),
+                    private val reply: (Int, ByteArray) -> Unit) {
     private val pending = HashMap<Long, Pair<Int, ByteArray>>()
     private var next = 0L
     private var authenticated = false
-    private val entries = ArrayList<Entry>()
-    private var ready = false
+    private val entries = ArrayList<ManifestEntry>()
+    /** The manifest is in and RESUME_AT answered: data should now flow. */
+    var ready = false; private set
     private var prefix = ""
     private lateinit var written: LongArray
     private var current = -1
     private var out: OutputStream? = null
     private val hash = MessageDigest.getInstance("SHA-256")
     private var unverified = 0L
+    private var resumedFrom = 0L
     var total = 0L; private set
     @Volatile var received = 0L; private set
     var complete = false; private set
@@ -173,7 +198,7 @@ class ReceiveStream(private val token: String, private val itemCount: Int, priva
         when {
             kind == TKind.MANIFEST && !ready -> {
                 val batch = JSONArray(String(p))
-                for (n in 0 until batch.length()) batch.getJSONObject(n).let { entries += Entry(it.getString("p"), it.getString("k"), it.getLong("s")) }
+                entries += ManifestEntry.list(batch)
             }
             kind == TKind.MANIFEST_END && !ready -> prepare()
             kind == TKind.XATTR && ready -> entry(b.int) // checked, then dropped: shared storage has no xattrs
@@ -193,7 +218,7 @@ class ReceiveStream(private val token: String, private val itemCount: Int, priva
 
     private fun entry(index: Int) = entries.getOrNull(index) ?: damaged()
 
-    /** The Mac's prepareTree checks, minus the resume part. */
+    /** The Mac's prepareTree: checks, then keeps verified work if the tree is the same, up to the first entry that changed. */
     private fun prepare() {
         val seen = HashSet<String>()
         var tops = 0
@@ -210,10 +235,26 @@ class ReceiveStream(private val token: String, private val itemCount: Int, priva
         }
         if (tops !in 1..itemCount) throw ReceiveError("The other Mac sent different items than it offered.")
         prefix = if (tops == 1) "" else "From ${peerName.replace('/', '-')}/"
-        written = LongArray(entries.size)
+        val old = journal.manifest
+        var cursor = 0
+        var offset = 0L
+        if (old.map { it.p } == entries.map { it.p } && old.map { it.k } == entries.map { it.k }) {
+            val changed = entries.indices.firstOrNull { old[it] != entries[it] } ?: entries.size
+            cursor = minOf(journal.cursor, changed, entries.size)
+            offset = if (cursor == journal.cursor && cursor < entries.size) journal.offset else 0
+        } else if (old.isNotEmpty()) {
+            saver.discard() // a different tree: nothing to keep
+        }
+        if (cursor < entries.size && (entries[cursor].k != "f" || offset > entries[cursor].s)) offset = 0
+        written = LongArray(entries.size) { if (it < cursor) entries[it].s else if (it == cursor) offset else 0 }
         total = entries.sumOf { if (it.k == "f") it.s else 0L }
+        received = written.sum()
+        resumedFrom = received
+        journal.manifest = entries.toList()
+        journal.cursor = cursor
+        journal.offset = offset
         ready = true
-        reply(TKind.RESUME_AT, ByteArray(12)) // cursor 0, offset 0
+        reply(TKind.RESUME_AT, ByteBuffer.allocate(12).putInt(cursor).putLong(offset).array())
     }
 
     private fun write(index: Int, offset: Long, bytes: ByteArray, from: Int, length: Int) {
@@ -222,7 +263,7 @@ class ReceiveStream(private val token: String, private val itemCount: Int, priva
         if (offset != written[index] || offset + length > e.s) throw ReceiveError("File data arrived out of order.")
         if (index != current) {
             closeCurrent()
-            out = saver.open(prefix + e.p)
+            out = saver.open(prefix + e.p, offset) // an earlier attempt's unverified tail is cut off
             current = index
         }
         hash.update(bytes, from, length)
@@ -236,7 +277,11 @@ class ReceiveStream(private val token: String, private val itemCount: Int, priva
         if (p.size < 52 || ByteBuffer.wrap(p).int != current) throw ReceiveError("Damaged checksum.")
         if (!hash.digest().contentEquals(p.copyOfRange(20, 52))) throw ReceiveError("A file didn’t match its checksum. Nothing was saved.")
         unverified = 0
-        reply(TKind.ACK, ByteBuffer.allocate(8).putLong(received).array())
+        // Verified: an attempt after this one starts here (the Mac's checkpoint).
+        val whole = written[current] >= entries[current].s
+        journal.cursor = if (whole) current + 1 else current
+        journal.offset = if (whole) 0 else written[current]
+        reply(TKind.ACK, ByteBuffer.allocate(8).putLong(received - resumedFrom).array()) // the Mac counts this attempt only
     }
 
     private fun closeCurrent() {
@@ -251,16 +296,22 @@ class ReceiveStream(private val token: String, private val itemCount: Int, priva
         if (entries.indices.any { entries[it].k == "f" && written[it] != entries[it].s }) {
             throw ReceiveError("Some files arrived incomplete. Nothing was saved.")
         }
-        for (e in entries) if (e.k == "f" && e.s == 0L) saver.open(prefix + e.p).close()
+        for (e in entries) if (e.k == "f" && e.s == 0L) saver.open(prefix + e.p, 0).close()
         saver.publish()
         complete = true
         reply(TKind.COMPLETE, ByteArray(0))
     }
 
-    /** Ends without saving anything (cancel, damage, lost connection). */
-    fun discard() {
+    /** Pause: keeps what was written; the journal says how much of it is verified. */
+    fun close() {
         runCatching { out?.close() }
         out = null
+        current = -1
+    }
+
+    /** Ends without saving anything (cancel, damage). */
+    fun discard() {
+        close()
         saver.discard()
     }
 }

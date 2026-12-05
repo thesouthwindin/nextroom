@@ -16,6 +16,7 @@ import android.net.wifi.WifiManager
 import android.os.Environment
 import android.os.Handler
 import android.os.Looper
+import android.os.ParcelFileDescriptor
 import android.os.PersistableBundle
 import android.os.SystemClock
 import android.provider.MediaStore
@@ -27,19 +28,32 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import java.io.BufferedInputStream
 import java.io.DataInputStream
+import java.io.File
 import java.io.IOException
 import java.io.OutputStream
 import java.util.UUID
+import java.util.concurrent.Executors
+import org.json.JSONArray
+import org.json.JSONObject
 import javax.net.ssl.SSLServerSocket
 import javax.net.ssl.SSLSocket
 import kotlin.concurrent.thread
 
-/** An offer shown in the chat, either way. `entries` is what an outgoing offer sends. Main thread only. */
-class FileTransfer(val offer: Frame.Offer, val peerId: String, val outgoing: Boolean = false, val entries: List<SendEntry> = emptyList()) {
+/**
+ * An offer shown in the chat, either way. `entries` is what an outgoing offer sends first; a resumed send rebuilds them from
+ * `tree` (a SAF folder) or `shared` (share-sheet URIs). Main thread only, apart from `journal` and `saver` (the Receiver's lock).
+ */
+class FileTransfer(val offer: Frame.Offer, val peerId: String, val peerName: String, val outgoing: Boolean = false,
+                   val entries: List<SendEntry> = emptyList(), val tree: Uri? = null, val shared: List<Uri> = emptyList()) {
     /** null until Accept or Decline; an outgoing offer starts at WAITING. */
     var status by mutableStateOf<String?>(null)
     var active by mutableStateOf(false)
+    /** Stopped with its journal kept: Resume, or the Mac coming back, continues it. */
+    var paused by mutableStateOf(false)
     var done by mutableLongStateOf(0L)
+    /** Receive: verified work kept between attempts. */
+    val journal = ReceiveJournal()
+    var saver: MediaSaver? = null
     /** Progress and the end (true), for the job's notification. */
     var watcher: ((done: Long, ended: Boolean) -> Unit)? = null
 
@@ -49,18 +63,21 @@ class FileTransfer(val offer: Frame.Offer, val peerId: String, val outgoing: Boo
 /**
  * One accepted offer, like the Mac's TransferReceiver: a one-use TLS listener with the chat link's mutual TLS,
  * lane 0 opens with hello and the token, up to 7 more lanes with join. Every lane thread hands its frames to one
- * ReceiveStream under `lock`. No resume yet: a lost connection ends the transfer and deletes what arrived.
+ * ReceiveStream under `lock`. A lost or silent connection pauses: the files made so far and the journal are kept, and the
+ * next attempt (ResumeRequest) continues from the last verified chunk.
  */
-class Receiver(private val node: Node, private val t: FileTransfer, peerName: String,
-               private val expectedKey: String, context: Context) : Running {
+class Receiver(private val node: Node, private val t: FileTransfer, private val expectedKey: String, context: Context) : Running {
     val token = UUID.randomUUID().toString().uppercase() + UUID.randomUUID().toString().uppercase()
     private val lock = Any()
-    private val stream = ReceiveStream(token, t.offer.itemCount, peerName, MediaSaver(context.contentResolver), ::reply)
+    private val saver = t.saver ?: MediaSaver(context.contentResolver).also { t.saver = it }
+    private val stream = ReceiveStream(token, t.offer.itemCount, t.peerName, saver, t.journal, ::reply)
     private val sockets = ArrayList<java.io.Closeable>()
     private var main: SSLSocket? = null
     private var finished = false
     private var lastReport = 0L
     private val started = SystemClock.elapsedRealtime()
+    private var lastFrame = started
+    private var lastSave = 0L
     private val handler = Handler(Looper.getMainLooper())
     private val wifi = context.getSystemService(WifiManager::class.java)
         .createWifiLock(WifiManager.WIFI_MODE_FULL_LOW_LATENCY, "nextroom-transfer").apply { setReferenceCounted(false) }
@@ -76,7 +93,7 @@ class Receiver(private val node: Node, private val t: FileTransfer, peerName: St
                 }
             } catch (e: Exception) {
                 Log.i(TAG, "recv listen failed: $e")
-                return@thread synchronized(lock) { end("Couldn’t start receiving.") }
+                return@thread synchronized(lock) { end("Couldn’t start receiving.", paused = true) }
             }
             synchronized(lock) {
                 if (finished) return@thread server.close()
@@ -91,7 +108,27 @@ class Receiver(private val node: Node, private val t: FileTransfer, peerName: St
                 }
             } catch (e: IOException) {} // closed by end()
         }
-        handler.postDelayed({ thread { synchronized(lock) { if (main == null) end("The other Mac didn’t connect.") } } }, 60_000)
+        watch()
+    }
+
+    /**
+     * Pauses when the sender never connects (60 s, like the Mac) or goes silent once the manifest is in (not while a Mac
+     * builds a huge folder's list): a Mac stopped or asleep, Wi-Fi gone without a reset.
+     */
+    private fun watch() {
+        handler.postDelayed({
+            thread {
+                synchronized(lock) {
+                    val idle = SystemClock.elapsedRealtime() - lastFrame
+                    when {
+                        finished -> {}
+                        main == null && idle > 60_000 -> end("The other Mac didn’t connect.", paused = true)
+                        stream.ready && idle > STALL -> end("Connection lost.", paused = true)
+                        else -> watch()
+                    }
+                }
+            }
+        }, 5000)
     }
 
     private fun lane(c: SSLSocket) {
@@ -125,6 +162,9 @@ class Receiver(private val node: Node, private val t: FileTransfer, peerName: St
                     }
                     if (stream.complete) return end(null)
                     val now = SystemClock.elapsedRealtime()
+                    lastFrame = now
+                    // Like the Mac's checkpoints: the journal on disk is at most a second behind.
+                    if (lastSave != 0L && now - lastSave > 1000) { lastSave = now; node.jobs.save(t, stream.received) }
                     if (now - lastReport > 250) {
                         lastReport = now
                         val done = stream.received
@@ -134,12 +174,13 @@ class Receiver(private val node: Node, private val t: FileTransfer, peerName: St
             }
         } catch (e: Exception) {
             Log.i(TAG, "recv lane ended: $e")
-            if (joined) synchronized(lock) { end("Connection lost.") } else runCatching { c.close() }
+            if (joined) synchronized(lock) { end("Connection lost.", paused = true) } else runCatching { c.close() }
         }
     }
 
     /** Under `lock`, from ReceiveStream. */
     private fun reply(kind: Int, payload: ByteArray) {
+        if (kind == TKind.RESUME_AT) { lastSave = SystemClock.elapsedRealtime(); node.jobs.save(t, stream.received, manifest = true) }
         main?.outputStream?.apply { write(TKind.frame(kind, payload)); flush() }
     }
 
@@ -154,37 +195,57 @@ class Receiver(private val node: Node, private val t: FileTransfer, peerName: St
         thread { synchronized(lock) { if (!finished) runCatching { reply(TKind.CANCEL, ByteArray(0)) }; end("Cancelled") } }
     }
 
-    /** Under `lock`. `reason` null = saved. */
-    private fun end(reason: String?) {
+    /** Main thread; done when it returns, so a new attempt can take over the saver and journal. */
+    override fun pause(reason: String) = synchronized(lock) { end(reason, paused = true) }
+
+    /** Under `lock`. `reason` null = saved. Paused keeps the files and the journal; anything else deletes them. */
+    private fun end(reason: String?, paused: Boolean = false) {
         if (finished) return
         finished = true
-        if (!stream.complete) runCatching { stream.discard() }
+        if (paused) stream.close() else if (!stream.complete) runCatching { stream.discard() }
         wifi.release()
         val ms = SystemClock.elapsedRealtime() - started
-        Log.i(TAG, "recv end: ${reason ?: "saved"} bytes=${stream.received} ms=$ms")
+        Log.i(TAG, "recv end: ${if (paused) "paused, " else ""}${reason ?: "saved"} bytes=${stream.received} ms=$ms")
         // Like the Mac, close lanes a moment later so the last frame reaches the sender before any lane drops.
         val all = sockets.toList()
         handler.postDelayed({ thread { all.forEach { runCatching { it.close() } } } }, 1000)
         val done = stream.received
         node.post {
             t.done = done
-            t.active = false
-            t.status = reason ?: "Saved to Downloads/Nextroom"
-            node.transferEnded(t.offer.id)
-            t.watcher?.invoke(done, true)
+            node.transferEnded(t, this, reason ?: "Saved to Downloads/Nextroom", paused)
         }
+    }
+
+    companion object {
+        const val STALL = 30_000L // ms without a frame from a connected sender
     }
 }
 
 /**
  * Files go to Downloads/Nextroom through MediaStore, pending (hidden from other apps) until every chunk is verified.
- * Folders come from RELATIVE_PATH, so empty folders are not kept.
+ * Folders come from RELATIVE_PATH, so empty folders are not kept. `state()` is kept in the job's journal: pending items
+ * survive the process, so a resumed receive reopens them.
  */
-class MediaSaver(private val resolver: ContentResolver) : Saver {
-    private val made = ArrayList<Uri>()
+class MediaSaver(private val resolver: ContentResolver, state: JSONObject? = null) : Saver {
+    private val made = LinkedHashMap<String, Uri>() // path sent -> pending item
     private var top: Pair<String, String>? = null // folder name sent -> name used
 
-    override fun open(path: String): OutputStream {
+    init {
+        state?.optJSONObject("files")?.let { f -> f.keys().forEach { made[it] = Uri.parse(f.getString(it)) } }
+        state?.optJSONArray("top")?.let { top = it.getString(0) to it.getString(1) }
+    }
+
+    fun state(): JSONObject = JSONObject().put("files", JSONObject(made.mapValues { it.value.toString() }))
+        .also { o -> top?.let { o.put("top", JSONArray(listOf(it.first, it.second))) } }
+
+    // shortcut: an item MediaStore deleted while paused (after a week, or by the user) fails the resume; check at prepare if that shows up.
+    override fun open(path: String, from: Long): OutputStream {
+        val uri = made[path] ?: create(path).also { made[path] = it }
+        val pfd = resolver.openFileDescriptor(uri, "rw") ?: throw IOException("can't write $path")
+        return ParcelFileDescriptor.AutoCloseOutputStream(pfd).also { it.channel.truncate(from).position(from) }
+    }
+
+    private fun create(path: String): Uri {
         val name = path.substringAfterLast('/')
         var folder = if ('/' in path) path.substringBeforeLast('/') + "/" else ""
         if (folder.isNotEmpty()) {
@@ -199,9 +260,7 @@ class MediaSaver(private val resolver: ContentResolver) : Saver {
             put(MediaStore.MediaColumns.RELATIVE_PATH, "${Environment.DIRECTORY_DOWNLOADS}/Nextroom/$folder")
             put(MediaStore.MediaColumns.IS_PENDING, 1)
         }
-        val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values) ?: throw IOException("MediaStore refused $name")
-        made += uri
-        return resolver.openOutputStream(uri, "w") ?: throw IOException("can't write $name")
+        return resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values) ?: throw IOException("MediaStore refused $name")
     }
 
     /** "Shoot", then "Shoot 2"… like the Mac's freeURL. */
@@ -217,12 +276,69 @@ class MediaSaver(private val resolver: ContentResolver) : Saver {
 
     override fun publish() {
         val visible = ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) }
-        for (uri in made) resolver.update(uri, visible, null, null)
+        for (uri in made.values) resolver.update(uri, visible, null, null)
     }
 
     override fun discard() {
-        for (uri in made) runCatching { resolver.delete(uri, null, null) }
+        for (uri in made.values) runCatching { resolver.delete(uri, null, null) }
+        made.clear()
+        top = null
     }
+}
+
+/**
+ * Journals of accepted jobs in the app's files, like the Mac's JournalStore: <id>.json, plus <id>.manifest.json for a receive.
+ * Saved at each attempt's start, every second while receiving and when paused; deleted when the job ends for good.
+ */
+class Jobs(context: Context) {
+    private val dir = File(context.filesDir, "jobs").apply { mkdirs() }
+    private val io = Executors.newSingleThreadExecutor() // writes in call order, off the caller's thread
+
+    /** Snapshots now. A share-sheet send isn't kept: its URI grant ends with the process anyway. */
+    fun save(t: FileTransfer, done: Long = t.done, manifest: Boolean = false) {
+        if (t.outgoing && t.tree == null) return
+        val o = JSONObject().put("id", t.offer.id.toString()).put("peer", t.peerId).put("peerName", t.peerName)
+            .put("outgoing", t.outgoing).put("names", JSONArray(t.offer.names)).put("itemCount", t.offer.itemCount)
+            .put("totalBytes", t.offer.totalBytes).put("done", done).put("cursor", t.journal.cursor).put("offset", t.journal.offset)
+        t.tree?.let { o.put("tree", it.toString()) }
+        t.saver?.let { o.put("saver", it.state()) }
+        val entries = if (manifest) ManifestEntry.json(t.journal.manifest).toString() else null
+        val id = t.offer.id
+        io.execute {
+            entries?.let { write("$id.manifest.json", it) }
+            write("$id.json", o.toString())
+        }
+    }
+
+    fun delete(id: UUID) {
+        io.execute { File(dir, "$id.json").delete(); File(dir, "$id.manifest.json").delete() }
+    }
+
+    private fun write(name: String, text: String) {
+        val tmp = File(dir, "$name.tmp")
+        runCatching { tmp.writeText(text); tmp.renameTo(File(dir, name)) }.onFailure { Log.i(TAG, "journal not saved: $it") }
+    }
+
+    /** Jobs an earlier run left paused (or running when it died), as paused cards. */
+    fun restore(resolver: ContentResolver): List<FileTransfer> =
+        (dir.listFiles { f -> f.name.endsWith(".json") && !f.name.endsWith(".manifest.json") } ?: emptyArray()).mapNotNull { f ->
+            runCatching {
+                val o = JSONObject(f.readText())
+                val names = o.getJSONArray("names")
+                val offer = Frame.Offer(UUID.fromString(o.getString("id")), List(names.length()) { names.getString(it) },
+                    o.getInt("itemCount"), o.getLong("totalBytes"))
+                FileTransfer(offer, o.getString("peer"), o.getString("peerName"), o.getBoolean("outgoing"),
+                    tree = if (o.has("tree")) Uri.parse(o.getString("tree")) else null).apply {
+                    done = o.getLong("done")
+                    paused = true
+                    status = "Paused · Resumes when $peerName ${if (outgoing) "reconnects" else "is online"}."
+                    journal.cursor = o.getInt("cursor")
+                    journal.offset = o.getLong("offset")
+                    File(dir, "${offer.id}.manifest.json").takeIf { it.exists() }?.let { journal.manifest = ManifestEntry.list(JSONArray(it.readText())) }
+                    saver = o.optJSONObject("saver")?.let { MediaSaver(resolver, it) }
+                }
+            }.onFailure { Log.i(TAG, "journal ${f.name} unreadable: $it") }.getOrNull()
+        }
 }
 
 /**
@@ -253,10 +369,14 @@ class TransferJob : JobService() {
         return true
     }
 
-    /** The system or the user (Task Manager) stopped it: the transfer can't continue without resume. */
+    /** The system or the user (Task Manager) stopped it: pause, so it resumes later. */
     override fun onStopJob(params: JobParameters): Boolean {
+        // A new attempt schedules a job with the same id, which stops this one: not a reason to pause that attempt.
+        if (android.os.Build.VERSION.SDK_INT >= 31 && params.stopReason == JobParameters.STOP_REASON_CANCELLED_BY_APP) return false
         val node = (application as NextroomApp).node
-        params.extras.getString("id")?.let(UUID::fromString)?.let(node::running)?.let(node::cancel)
+        // Android stops the job itself when Wi-Fi goes (the network constraint), before the sockets report it.
+        val lost = android.os.Build.VERSION.SDK_INT >= 31 && params.stopReason == JobParameters.STOP_REASON_CONSTRAINT_CONNECTIVITY
+        params.extras.getString("id")?.let(UUID::fromString)?.let(node::running)?.let { node.pause(it, if (lost) "Connection lost." else "Stopped.") }
         return false
     }
 
