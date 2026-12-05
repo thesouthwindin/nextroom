@@ -34,15 +34,16 @@ import kotlin.concurrent.thread
 import kotlin.math.min
 import kotlin.math.pow
 
-private const val TAG = "Nextroom"
+internal const val TAG = "Nextroom"
 private const val SERVICE = "_nextroom._tcp"
-private val TLS13 = arrayOf("TLSv1.3")
+internal val TLS13 = arrayOf("TLSv1.3")
 
 class Peer(val id: String, val name: String, val color: Int, val session: String, val version: Int)
 
 /** conv is "flat" or the other person's install ID. */
 class ChatMessage(val id: UUID, val conv: String, val senderName: String, val senderColor: Int, val body: String,
-                  val outgoing: Boolean, val recipients: Map<String, String> = emptyMap()) {
+                  val outgoing: Boolean, val recipients: Map<String, String> = emptyMap(),
+                  val transfer: IncomingTransfer? = null) {
     val acked = mutableStateListOf<String>()
     /** True once the five-second delivery window has passed. */
     var settled by mutableStateOf(false)
@@ -96,7 +97,8 @@ class Node(context: Context) {
     private val listed = HashMap<String, Pair<String, InetSocketAddress>>()
     private val backoff = HashMap<String, Pair<Int, Long>>()
     private val seen = HashSet<UUID>()
-    private val tls by lazy { Identity.sslContext(installId) } // keystore work: touch off the main thread only
+    internal val tls by lazy { Identity.sslContext(installId) } // keystore work: touch off the main thread only
+    private val receivers = HashMap<UUID, Receiver>()
     private var server: SSLServerSocket? = null
     private var multicast: WifiManager.MulticastLock? = null
     private val nsd = app.getSystemService(NsdManager::class.java)
@@ -295,8 +297,11 @@ class Node(context: Context) {
             }
             is Frame.Msg -> incoming(frame, peer, link)
             is Frame.Ack -> acked(frame.id, peer.id)
-            // shortcut: files arrive in phase 2; decline so the Mac shows "Declined" instead of waiting.
-            is Frame.Offer -> link.send(Frame.OfferReply(frame.id, false, null, null))
+            is Frame.Offer -> offered(frame, peer)
+            is Frame.OfferCancel -> offerCancelled(frame.id, peer.id)
+            // No resume journal yet: a paused transfer can't continue, so the Mac drops it (its own rule for unknown jobs).
+            is Frame.ResumeAsk -> link.send(Frame.OfferCancel(frame.id))
+            is Frame.ResumeRequest -> link.send(Frame.OfferCancel(frame.id))
             else -> {} // transfer, speed and voice frames: this build announces protocol 1 and ignores them
         }
     }
@@ -384,8 +389,42 @@ class Node(context: Context) {
         if (showing != conv) { unread[conv] = (unread[conv] ?: 0) + 1; notify(conv) }
     }
 
+    // MARK: Files
+
+    private fun offered(f: Frame.Offer, peer: Peer) {
+        // The Mac's receivedOffer checks.
+        if (f.names.isEmpty() || f.itemCount < f.names.size || f.totalBytes < 0 || messages.any { it.id == f.id }) return
+        val t = IncomingTransfer(f.copy(names = f.names.map { it.replace('/', ':') }), peer.id)
+        messages += ChatMessage(f.id, peer.id, peer.name, peer.color, "", false, transfer = t)
+        if (showing != peer.id) { unread[peer.id] = (unread[peer.id] ?: 0) + 1; notify(peer.id, "Incoming files in Nextroom") }
+    }
+
+    fun accept(t: IncomingTransfer) {
+        val key = pins.getString(t.peerId, null)
+        if (t.peerId !in links || key == null) return run { t.status = "Not connected" }
+        val r = Receiver(this, t, known[t.peerId]?.name ?: "Mac", key, app)
+        receivers[t.offer.id] = r
+        t.status = "Receiving"
+        t.active = true
+        r.start { port -> links[t.peerId]?.send(Frame.OfferReply(t.offer.id, true, port, r.token)) ?: r.cancel() }
+    }
+
+    fun decline(t: IncomingTransfer) {
+        links[t.peerId]?.send(Frame.OfferReply(t.offer.id, false, null, null))
+        t.status = "Declined"
+    }
+
+    fun cancel(t: IncomingTransfer) { receivers[t.offer.id]?.cancel() }
+
+    private fun offerCancelled(id: UUID, peerId: String) {
+        val t = messages.firstOrNull { it.id == id && it.conv == peerId }?.transfer ?: return
+        receivers[id]?.cancel() ?: run { if (t.status == null) t.status = "Cancelled" }
+    }
+
+    fun receiverEnded(id: UUID) { receivers.remove(id) }
+
     /** Generic notice like the Mac: no names or bodies. One per conversation; tapping opens it. */
-    private fun notify(conv: String) {
+    private fun notify(conv: String, text: String = "New message in Nextroom") {
         val manager = app.getSystemService(NotificationManager::class.java)
         manager.createNotificationChannel(NotificationChannel("messages", "Messages", NotificationManager.IMPORTANCE_HIGH))
         val open = Intent(app, MainActivity::class.java).putExtra("conv", conv)
@@ -394,7 +433,7 @@ class Node(context: Context) {
         val notice = Notification.Builder(app, "messages")
             .setSmallIcon(android.R.drawable.stat_notify_chat)
             .setContentTitle("Nextroom")
-            .setContentText("New message in Nextroom")
+            .setContentText(text)
             .setContentIntent(tap)
             .setAutoCancel(true)
             .build()

@@ -1,4 +1,5 @@
 import XCTest
+import CryptoKit
 @testable import Nextroom
 
 final class WireTests: XCTestCase {
@@ -220,6 +221,61 @@ final class WireTests: XCTestCase {
             XCTAssertEqual(try Wire.decode(body), frame)
             try body.write(to: dir.appending(path: "\(name).json"))
         }
+    }
+
+    /// Writes android/fixtures/transfer-stream.bin: what a receiver reads on lane 0 for a two-file folder plus an
+    /// empty file, framed like TransferSender.run/stream (hello, then numbered manifest, xattr, data, packed, digest, done).
+    /// Deterministic bytes so the file only changes when the wire does.
+    func testWriteAndroidTransferFixture() throws {
+        var state: UInt64 = 42
+        func noise(_ n: Int) -> Data {
+            Data((0..<n).map { _ in state = state &* 6364136223846793005 &+ 1442695040888963407; return UInt8(state >> 56) })
+        }
+        let words = Data(String(repeating: "Nextroom project file ", count: 60_000).utf8)
+        // 1 MiB that packs (text with a noisy middle), then a 300 KB tail that packs too; raw.bin never packs.
+        let notes = words.prefix(400_000) + noise(200_000) + words.prefix(TransferWire.ioSize - 600_000) + words.prefix(300_000)
+        let raw = noise(70_000)
+        let m = 1_700_000_000.0
+        let entries = [
+            ManifestEntry(p: "Shoot", k: .directory, s: 0, m: m, t: nil, x: 0o755),
+            ManifestEntry(p: "Shoot/notes.txt", k: .file, s: Int64(notes.count), m: m, t: nil, x: 0o644),
+            ManifestEntry(p: "Shoot/raw.bin", k: .file, s: Int64(raw.count), m: m, t: nil, x: 0o755),
+            ManifestEntry(p: "Shoot/sub", k: .directory, s: 0, m: m, t: nil, x: 0o755),
+            ManifestEntry(p: "Shoot/sub/empty.txt", k: .file, s: 0, m: m, t: nil, x: 0o644),
+            ManifestEntry(p: "Shoot/sub/link", k: .symlink, s: 0, m: m, t: "../notes.txt"),
+        ]
+        var stream = TransferWire.frame(.hello, Data("tok-transfer".utf8))
+        var seq: UInt64 = 0
+        func send(_ kind: TKind, _ payload: Data = Data()) { stream += TransferWire.sequenced(seq, kind, payload); seq += 1 }
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = .sortedKeys
+        send(.manifest, try encoder.encode(Array(entries.prefix(3)))) // two batches, like a long manifest
+        send(.manifest, try encoder.encode(Array(entries.dropFirst(3))))
+        var skipped = Data(); skipped.put(UInt32(0)); send(.manifestEnd, skipped)
+        let name = Data("com.apple.metadata:_kMDItemUserTags".utf8)
+        var xattr = Data(); xattr.put(UInt32(1)); xattr.put(UInt16(name.count)); xattr.append(name); xattr.append(Data([1, 2]))
+        send(.xattr, xattr)
+        var packedFrames = 0
+        for (index, file) in [(1, notes), (2, raw)] {
+            var offset = 0
+            while offset < file.count {
+                let chunk = file.subdata(in: offset..<min(offset + TransferWire.ioSize, file.count))
+                var payload = Data(); payload.put(UInt32(index)); payload.put(UInt64(offset))
+                if let packed = TransferWire.pack(chunk) {
+                    payload.put(UInt32(chunk.count)); payload.append(packed); send(.packed, payload); packedFrames += 1
+                } else {
+                    payload.append(chunk); send(.data, payload)
+                }
+                offset += chunk.count
+            }
+            var digest = Data(); digest.put(UInt32(index)); digest.put(UInt64(0)); digest.put(UInt64(file.count))
+            digest.append(contentsOf: SHA256.hash(data: file))
+            send(.digest, digest)
+        }
+        send(.done)
+        XCTAssertEqual(packedFrames, 2) // notes.txt packs, raw.bin goes raw
+        let dir = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appending(path: "../../android/fixtures").standardized
+        try stream.write(to: dir.appending(path: "transfer-stream.bin"))
     }
 
     /// Exhaustive on purpose: a new Frame case won't compile until it gets a fixture above.

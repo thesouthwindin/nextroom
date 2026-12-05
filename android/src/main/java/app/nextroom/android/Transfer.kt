@@ -1,0 +1,257 @@
+package app.nextroom.android
+
+import org.json.JSONArray
+import java.io.DataInputStream
+import java.io.IOException
+import java.io.OutputStream
+import java.nio.ByteBuffer
+import java.security.MessageDigest
+
+/** Frames on a transfer connection, the Mac's TKind (TransferWire.swift): [kind:1][length:4 big-endian][payload]. */
+object TKind {
+    const val HELLO = 0x10       // one-use token
+    const val MANIFEST = 0x11    // JSON [ManifestEntry]
+    const val MANIFEST_END = 0x12
+    const val DATA = 0x13        // [index:4][offset:8][bytes]
+    const val DIGEST = 0x14      // [index:4][offset:8][length:8][sha256:32]
+    const val XATTR = 0x15
+    const val DONE = 0x16
+    const val CANCEL = 0x17
+    const val COMPLETE = 0x18    // receiver -> sender
+    const val FAILURE = 0x19     // receiver -> sender, UTF-8 reason
+    const val RESUME_AT = 0x1A   // receiver -> sender: [cursor:4][offset:8]
+    const val ACK = 0x1B         // receiver -> sender: [verified bytes this attempt:8]
+    const val JOIN = 0x1C        // first frame on each extra lane: the token
+    const val SEQ = 0x1D         // [seq:8][kind:1][payload], on any lane
+    const val PACKED = 0x1E      // [index:4][offset:8][rawLength:4][Apple LZ4]
+    const val IO_SIZE = 1 shl 20
+    private const val MAX_FRAME = (16 shl 20) + 1024
+
+    fun frame(kind: Int, payload: ByteArray = ByteArray(0)): ByteArray =
+        ByteBuffer.allocate(5 + payload.size).put(kind.toByte()).putInt(payload.size).put(payload).array()
+
+    /** Next (kind, payload). Throws at the end of the stream or on a bad header. */
+    fun read(input: DataInputStream): Pair<Int, ByteArray> {
+        val kind = input.readUnsignedByte()
+        val length = input.readInt()
+        if (kind !in HELLO..PACKED || length !in 0..MAX_FRAME) throw IOException("bad transfer frame")
+        return kind to ByteArray(length).also { input.readFully(it) }
+    }
+}
+
+/**
+ * Apple's COMPRESSION_LZ4 framing, which the Mac uses for `packed` frames: "bv41" [raw:4 LE][size:4 LE][LZ4 block],
+ * "bv4-" [raw:4 LE][bytes], ending with "bv4$". Returns null unless it decodes to exactly rawLength bytes.
+ */
+object AppleLz4 {
+    fun decode(src: ByteArray, from: Int, rawLength: Int): ByteArray? {
+        if (rawLength !in 1..TKind.IO_SIZE) return null
+        val out = ByteArray(rawLength)
+        var o = 0
+        var i = from
+        fun le32(at: Int) = (src[at].toInt() and 255) or (src[at + 1].toInt() and 255 shl 8) or
+            (src[at + 2].toInt() and 255 shl 16) or (src[at + 3].toInt() and 255 shl 24)
+        try {
+            while (true) {
+                if (src[i] != 'b'.code.toByte() || src[i + 1] != 'v'.code.toByte() || src[i + 2] != '4'.code.toByte()) return null
+                val tag = src[i + 3].toInt().toChar()
+                i += 4
+                if (tag == '$') return if (o == rawLength) out else null
+                val n = le32(i)
+                if (n < 0 || n > rawLength - o) return null
+                when (tag) {
+                    '-' -> { System.arraycopy(src, i + 4, out, o, n); i += 4 + n; o += n }
+                    '1' -> {
+                        val size = le32(i + 4)
+                        i += 8
+                        if (size < 0 || size > src.size - i) return null
+                        val end = i + size
+                        val blockEnd = o + n
+                        while (i < end) {
+                            val token = src[i++].toInt() and 255
+                            var literals = token ushr 4
+                            if (literals == 15) do { val b = src[i++].toInt() and 255; literals += b } while (b == 255)
+                            if (literals > blockEnd - o || literals > end - i) return null
+                            System.arraycopy(src, i, out, o, literals)
+                            i += literals; o += literals
+                            if (i == end) break // the last sequence has literals only
+                            val distance = (src[i].toInt() and 255) or (src[i + 1].toInt() and 255 shl 8)
+                            i += 2
+                            var length = (token and 15) + 4
+                            if (length == 19) do { val b = src[i++].toInt() and 255; length += b } while (b == 255)
+                            // Matches may reach into earlier blocks: one output buffer serves both cases.
+                            if (distance == 0 || distance > o || length > blockEnd - o) return null
+                            if (distance >= length) System.arraycopy(out, o - distance, out, o, length)
+                            else for (k in 0 until length) out[o + k] = out[o - distance + k] // overlapping run
+                            o += length
+                        }
+                        if (o != blockEnd || i != end) return null
+                    }
+                    else -> return null
+                }
+            }
+        } catch (e: IndexOutOfBoundsException) {
+            return null
+        }
+    }
+}
+
+/** Integrity problems: the sender is told, nothing is saved. Message wording follows the Mac. */
+class ReceiveError(message: String) : Exception(message)
+
+/** Where received files go: MediaStore on the phone, memory in tests. */
+interface Saver {
+    /** A new file, invisible to other apps until publish. `path` is relative and starts with the top item's name. */
+    fun open(path: String): OutputStream
+    fun publish()
+    fun discard()
+}
+
+/**
+ * One incoming transfer after the connection is up, like the Mac's TransferReceiver.process: numbered frames from any lane
+ * are put back in order, the manifest is checked, data is written and checked per digest, done publishes.
+ * Not thread-safe: the caller holds one lock. No resume journal yet, so every attempt starts at zero.
+ */
+class ReceiveStream(private val token: String, private val itemCount: Int, private val peerName: String,
+                    private val saver: Saver, private val reply: (Int, ByteArray) -> Unit) {
+    private class Entry(val p: String, val k: String, val s: Long)
+
+    private val pending = HashMap<Long, Pair<Int, ByteArray>>()
+    private var next = 0L
+    private var authenticated = false
+    private val entries = ArrayList<Entry>()
+    private var ready = false
+    private var prefix = ""
+    private lateinit var written: LongArray
+    private var current = -1
+    private var out: OutputStream? = null
+    private val hash = MessageDigest.getInstance("SHA-256")
+    private var unverified = 0L
+    var total = 0L; private set
+    @Volatile var received = 0L; private set
+    var complete = false; private set
+
+    /** First frame on lane 0. Lanes may have delivered numbered frames already; they are handled now. */
+    fun hello(payload: ByteArray): Boolean {
+        if (authenticated || String(payload) != token) return false
+        authenticated = true
+        drain()
+        return true
+    }
+
+    fun joins(payload: ByteArray) = String(payload) == token
+
+    /** A `seq` payload from any lane. */
+    fun arrive(payload: ByteArray) {
+        if (payload.size < 9) throw ReceiveError("Damaged data from the other Mac.")
+        val seq = ByteBuffer.wrap(payload).long
+        if (seq < next || pending.containsKey(seq)) throw ReceiveError("Damaged data from the other Mac.")
+        pending[seq] = (payload[8].toInt() and 255) to payload.copyOfRange(9, payload.size)
+        drain()
+    }
+
+    private fun drain() {
+        if (!authenticated) return
+        while (!complete) {
+            val (kind, payload) = pending.remove(next) ?: return
+            next++
+            process(kind, payload)
+        }
+    }
+
+    private fun process(kind: Int, p: ByteArray) {
+        val b = ByteBuffer.wrap(p)
+        when {
+            kind == TKind.MANIFEST && !ready -> {
+                val batch = JSONArray(String(p))
+                for (n in 0 until batch.length()) batch.getJSONObject(n).let { entries += Entry(it.getString("p"), it.getString("k"), it.getLong("s")) }
+            }
+            kind == TKind.MANIFEST_END && !ready -> prepare()
+            kind == TKind.XATTR && ready -> entry(b.int) // checked, then dropped: shared storage has no xattrs
+            kind == TKind.DATA && ready -> if (p.size < 12) damaged() else write(b.int, b.long, p, 12, p.size - 12)
+            kind == TKind.PACKED && ready -> {
+                if (p.size < 16) damaged()
+                val raw = AppleLz4.decode(p, 16, ByteBuffer.wrap(p, 12, 4).int) ?: damaged()
+                write(b.int, b.long, raw, 0, raw.size)
+            }
+            kind == TKind.DIGEST && ready -> verify(p)
+            kind == TKind.DONE && ready -> commit()
+            else -> throw ReceiveError("Unexpected data from the other Mac.")
+        }
+    }
+
+    private fun damaged(): Nothing = throw ReceiveError("Damaged file data.")
+
+    private fun entry(index: Int) = entries.getOrNull(index) ?: damaged()
+
+    /** The Mac's prepareTree checks, minus the resume part. */
+    private fun prepare() {
+        val seen = HashSet<String>()
+        var tops = 0
+        for (e in entries) {
+            val parts = e.p.split("/")
+            if (e.p.startsWith("/") || '\u0000' in e.p || parts.any { it.isEmpty() || it == "." || it == ".." }) {
+                throw ReceiveError("The other Mac sent an unsafe path.")
+            }
+            if (e.k !in setOf("f", "d", "l") || e.s < 0) throw ReceiveError("The other Mac sent a damaged folder list.")
+            // Shared storage is case-insensitive too.
+            if (!seen.add(e.p.lowercase())) throw ReceiveError("Two items have the same name apart from capitalisation.")
+            if (parts.size == 1) tops++
+            else if (e.p.substringBeforeLast('/').lowercase() !in seen) throw ReceiveError("The other Mac sent an incomplete folder list.")
+        }
+        if (tops !in 1..itemCount) throw ReceiveError("The other Mac sent different items than it offered.")
+        prefix = if (tops == 1) "" else "From ${peerName.replace('/', '-')}/"
+        written = LongArray(entries.size)
+        total = entries.sumOf { if (it.k == "f") it.s else 0L }
+        ready = true
+        reply(TKind.RESUME_AT, ByteArray(12)) // cursor 0, offset 0
+    }
+
+    private fun write(index: Int, offset: Long, bytes: ByteArray, from: Int, length: Int) {
+        val e = entry(index)
+        if (e.k != "f") damaged()
+        if (offset != written[index] || offset + length > e.s) throw ReceiveError("File data arrived out of order.")
+        if (index != current) {
+            closeCurrent()
+            out = saver.open(prefix + e.p)
+            current = index
+        }
+        hash.update(bytes, from, length)
+        out!!.write(bytes, from, length)
+        written[index] += length
+        received += length
+        unverified += length
+    }
+
+    private fun verify(p: ByteArray) {
+        if (p.size < 52 || ByteBuffer.wrap(p).int != current) throw ReceiveError("Damaged checksum.")
+        if (!hash.digest().contentEquals(p.copyOfRange(20, 52))) throw ReceiveError("A file didn’t match its checksum. Nothing was saved.")
+        unverified = 0
+        reply(TKind.ACK, ByteBuffer.allocate(8).putLong(received).array())
+    }
+
+    private fun closeCurrent() {
+        if (unverified != 0L) throw ReceiveError("Some files arrived incomplete. Nothing was saved.")
+        out?.close()
+        out = null
+    }
+
+    /** Folders come from the files' paths, so empty folders and links are not saved (shared storage has no links). */
+    private fun commit() {
+        closeCurrent()
+        if (entries.indices.any { entries[it].k == "f" && written[it] != entries[it].s }) {
+            throw ReceiveError("Some files arrived incomplete. Nothing was saved.")
+        }
+        for (e in entries) if (e.k == "f" && e.s == 0L) saver.open(prefix + e.p).close()
+        saver.publish()
+        complete = true
+        reply(TKind.COMPLETE, ByteArray(0))
+    }
+
+    /** Ends without saving anything (cancel, damage, lost connection). */
+    fun discard() {
+        runCatching { out?.close() }
+        out = null
+        saver.discard()
+    }
+}

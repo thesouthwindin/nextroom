@@ -6,6 +6,7 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
+import android.text.format.Formatter
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
@@ -32,6 +33,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
@@ -50,6 +52,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -240,6 +243,7 @@ private fun Chat(node: Node, conv: String, back: () -> Unit) {
 
 @Composable
 private fun Bubble(node: Node, m: ChatMessage, showSender: Boolean) {
+    m.transfer?.let { return TransferCard(node, it) }
     Column(Modifier.fillMaxWidth(), horizontalAlignment = if (m.outgoing) Alignment.End else Alignment.Start) {
         if (showSender && !m.outgoing) Text(m.senderName, color = Palette.color(m.senderColor), fontSize = 12.sp)
         Text(m.body, Modifier.widthIn(max = 300.dp).clip(RoundedCornerShape(16.dp))
@@ -249,6 +253,31 @@ private fun Bubble(node: Node, m: ChatMessage, showSender: Boolean) {
             if (m.settled && m.acked.size < m.recipients.size && node.retryTargets(m).isNotEmpty()) {
                 TextButton({ node.retry(m) }) { Text("Retry", fontSize = 12.sp) }
             }
+        }
+    }
+}
+
+/** An offer in the chat, like the Mac's compact transfer card: names, size, then Accept/Decline, progress or the outcome. */
+@Composable
+private fun TransferCard(node: Node, t: IncomingTransfer) {
+    val context = LocalContext.current
+    val names = t.offer.names
+    Column(Modifier.widthIn(max = 300.dp).clip(RoundedCornerShape(16.dp)).background(Palette.incoming).padding(12.dp, 8.dp)) {
+        Text(names.take(2).joinToString(", ") + if (names.size > 2) " and ${names.size - 2} more" else "", fontWeight = FontWeight.SemiBold)
+        val size = Formatter.formatShortFileSize(context, t.offer.totalBytes)
+        Text(if (t.active) "${Formatter.formatShortFileSize(context, t.done)} of $size" else size, color = Color.Gray, fontSize = 13.sp)
+        val status = t.status
+        when {
+            status == null -> Row {
+                TextButton({ node.accept(t) }) { Text("Accept") }
+                TextButton({ node.decline(t) }) { Text("Decline") }
+            }
+            t.active -> {
+                LinearProgressIndicator({ if (t.offer.totalBytes > 0) t.done.toFloat() / t.offer.totalBytes else 0f },
+                    Modifier.fillMaxWidth().padding(vertical = 6.dp))
+                TextButton({ node.cancel(t) }) { Text("Cancel") }
+            }
+            else -> Text(status, color = Color.Gray, fontSize = 13.sp)
         }
     }
 }
