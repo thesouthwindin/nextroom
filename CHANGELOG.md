@@ -3,6 +3,14 @@
 Each release has a version (what people see, e.g. 1.2.0) and a build number that goes up by one
 with every release and is never reused. Both are in `Resources/Info.plist`; `./release.sh` sets them.
 
+## 1.4.1
+
+Android: fixes a crash on first launch.
+
+- The Android app closed right away when opened for the first time, before you could enter your
+  name. It now opens to the profile screen and goes online once you tap Go online. Nothing changes
+  on the Mac.
+
 ## 1.4.0
 
 Nextroom for Android, and steadier transfers on the Mac.

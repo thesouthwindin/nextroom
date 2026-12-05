@@ -167,7 +167,6 @@ class PresenceService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val node = (application as NextroomApp).node
-        if (!node.stayOnline || !Node.validName(node.name)) { stopSelf(); return START_NOT_STICKY }
         val manager = getSystemService(NotificationManager::class.java)
         manager.deleteNotificationChannel("presence") // older builds' hidden channel: Samsung shows its own "is active" notice for it
         manager.createNotificationChannel(NotificationChannel("online", "Stay connected", NotificationManager.IMPORTANCE_MIN))
@@ -175,7 +174,9 @@ class PresenceService : Service() {
         val notice = Notification.Builder(this, "online").setSmallIcon(R.drawable.ic_stat)
             .setContentTitle("Nextroom").setContentText("Online for messages and calls")
             .setContentIntent(open).setOngoing(true).build()
+        // Always first: a startForegroundService() that doesn't reach startForeground() kills the app (1.4.0 on a new phone).
         startForeground(ID, notice, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
+        if (!wanted(node)) { stopSelf(); return START_NOT_STICKY }
         running = true
         node.start()
         return START_STICKY
@@ -192,7 +193,9 @@ class PresenceService : Service() {
         /** Started already: starting again would post the notice again after the user swiped it away (Android 14+ allows that). */
         private var running = false
         // Refused when Android doesn't allow a start from where we are; the app starts it again next time it's opened.
-        fun start(context: Context) { if (!running) runCatching { context.startForegroundService(Intent(context, PresenceService::class.java)) }
+        /** Stay connected is on and there's a profile to be online with. */
+        private fun wanted(node: Node) = node.stayOnline && Node.validName(node.name)
+        fun start(context: Context) { if (!running && wanted((context.applicationContext as NextroomApp).node)) runCatching { context.startForegroundService(Intent(context, PresenceService::class.java)) }
             .onFailure { Log.i(TAG, "presence not started: $it") } }
         fun stop(context: Context) { context.stopService(Intent(context, PresenceService::class.java)) }
     }

@@ -239,7 +239,7 @@ private fun Screen(node: Node, openRequest: MutableState<String?>, shared: Mutab
         UpdateBar()
         val conv = open
         when {
-            !Node.validName(node.name) -> Profile(node, "Go online") { node.start() }
+            !Node.validName(node.name) -> Profile(node, "Go online") { node.start(); PresenceService.start(node.app) }
             editing -> {
                 BackHandler { editing = false }
                 Profile(node, "Save", settings = true) { editing = false }
