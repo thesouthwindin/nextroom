@@ -3,6 +3,22 @@
 Each release has a version (what people see, e.g. 1.2.0) and a build number that goes up by one
 with every release and is never reused. Both are in `Resources/Info.plist`; `./release.sh` sets them.
 
+## 1.4.0
+
+Nextroom for Android, and steadier transfers on the Mac.
+
+- New: an Android app (`Nextroom-1.4.0.apk` in this release) for chatting, sending and receiving
+  files and folders, and calling the Macs on your Wi-Fi. It uses the same encrypted links, the
+  same multi-lane transfers with pause and resume, and the same WebRTC voice as the Mac.
+- On the phone: notices with Reply, Answer and Decline for calls, and a call screen that wakes
+  a locked phone. You can share files to Nextroom from other apps, pick photos, files or a whole
+  folder, choose where received files are saved, and set a profile photo.
+- Stay connected (on by default): the phone keeps getting messages and calls with Nextroom
+  closed. Android shows a small notice for this, and you can swipe it away.
+- The phone checks for new versions once a day and installs them from inside the app.
+- Mac: a transfer whose sender goes silent for 30 seconds (asleep, or off the Wi-Fi) now pauses,
+  so it can resume later instead of hanging.
+
 ## 1.3.2
 
 Reliable file transfers, and your call stays in view.

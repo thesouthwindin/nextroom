@@ -77,8 +77,10 @@ Requires **macOS 26** or later. Everyone you want to reach needs Nextroom runnin
 The same release has `Nextroom-x.y.z.apk`: chat, files both ways and calls with the Macs on your
 Wi-Fi (no broadcasts). Open it on the phone and allow your browser to install unknown apps when
 asked. After that, Nextroom checks GitHub once a day while it's open and offers new versions; the
-first update asks you to let Nextroom install apps. Needs Android 10 or later on a 64-bit ARM phone,
-and the app open: it's only online while it's on screen or in a call.
+first update asks you to let Nextroom install apps. Needs Android 10 or later on a 64-bit ARM phone.
+With Settings › Stay connected (on by default) the phone gets messages and calls with the app
+closed; Android shows a small "Online for messages and calls" notice for that, which you can swipe
+away. There's no push server, so the phone and the Macs need to be on the same Wi-Fi.
 
 ### Updating
 
